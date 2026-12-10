@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.ConnectException
@@ -110,6 +111,25 @@ class ChannelRepository(
     }
 
     fun sources(): List<PlaylistSource> = _snapshot.value.sources
+
+    /** Reads a cached playlist (decompressed if gzipped) as UTF-8, or null if missing / larger than [maxBytes]. */
+    suspend fun readPlaylistText(id: Long, maxBytes: Int = MAX_SYNC_FILE_BYTES): String? = withContext(Dispatchers.IO) {
+        val file = sourceStore.playlistFile(id)
+        if (!file.isFile) return@withContext null
+        runCatching {
+            PlaylistFetcher.openMaybeGzip(file).use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val r = input.read(buf)
+                    if (r < 0) break
+                    if (out.size() + r > maxBytes) return@use null
+                    out.write(buf, 0, r)
+                }
+                out.toString("UTF-8").takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
 
     fun hasBuiltInSource(): Boolean = _snapshot.value.sources.any { it.isBuiltIn }
 
@@ -631,6 +651,7 @@ class ChannelRepository(
 
     companion object {
         const val MAX_RECENTS = 30
+        const val MAX_SYNC_FILE_BYTES = 4 * 1024 * 1024
         private const val INVALID_CHANNEL = "Kanal adı ve geçerli bir yayın adresi (http, https, rtsp veya udp) gerekli."
 
         fun describeError(e: Throwable): String = when (e) {

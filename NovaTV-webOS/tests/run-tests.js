@@ -334,6 +334,43 @@ test('repository: local file source persists without storing raw text and enforc
     assert.strictEqual(NV.channels.sources()[1].file, true);
 });
 
+test('link: importList copies inline M3U file sources and skips duplicates', function (done) {
+    var sample = '#EXTM3U\n#EXTINF:-1 group-title="Ulusal",Kanal TR\nhttps://tr.example/1.m3u8\n';
+    Object.keys(storage).forEach(function (k) { delete storage[k]; });
+    NV.channels.init();
+    NV.link.importList([{ name: 'tr', url: '', fileName: 'tr.m3u', m3u: sample, epgUrl: '' }], null, function (added, skipped, failed) {
+        assert.strictEqual(added, 1);
+        assert.strictEqual(skipped, 0);
+        assert.strictEqual(failed.length, 0);
+        assert.strictEqual(NV.channels.snapshot().channels[0].name, 'Kanal TR');
+        NV.link.importList([{ name: 'TR', url: '', fileName: 'tr.m3u', m3u: sample, epgUrl: '' }], null, function (a2, s2, f2) {
+            assert.strictEqual(a2, 0);
+            assert.strictEqual(s2, 1);
+            assert.strictEqual(f2.length, 0);
+            done();
+        });
+    });
+});
+
+test('manage: exportConfig and importConfig round-trip local file sources and favorites', function () {
+    var ch = NV.channels.snapshot().byNumber(1), cfg, r;
+    NV.channels.setFavorite(ch.key, true);
+    cfg = NV.manage.exportConfig();
+    assert.strictEqual(cfg.sources.length, 1);
+    assert.strictEqual(cfg.sources[0].ref, 'f:tr');
+    assert.ok(cfg.sources[0].m3u.indexOf('https://tr.example/1.m3u8') > 0);
+    Object.keys(storage).forEach(function (k) { delete storage[k]; });
+    NV.channels.init();
+    assert.strictEqual(NV.channels.snapshot().channels.length, 0);
+    r = exec('config.import', { config: cfg });
+    assert.ok(r.ok, r.error);
+    assert.strictEqual(NV.channels.snapshot().channels.length, 1);
+    assert.strictEqual(NV.channels.favorites().length, 1);
+    // importing again skips the existing file source
+    r = exec('config.import', { config: cfg });
+    assert.strictEqual(r.message, 'Eşitlendi: 0 kaynak alındı');
+});
+
 test('manage: the phone panel is the same file in the proxy and the Android app', function () {
     var android = path.join(root, '..', 'NovaTV', 'app', 'src', 'main', 'assets', 'link', 'manage.html');
     if (!fs.existsSync(android)) return; // only checked when both projects are side by side

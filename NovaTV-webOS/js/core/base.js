@@ -9,7 +9,7 @@ window.NV = NV;
 (function (NV) {
     'use strict';
 
-    NV.VERSION = '1.1.2';
+    NV.VERSION = '1.1.3';
 
     var rafImpl = window.requestAnimationFrame || window.webkitRequestAnimationFrame ||
         function (cb) { return setTimeout(cb, 16); };

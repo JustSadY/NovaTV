@@ -1,5 +1,7 @@
 package com.novatv.player.data
 
+import com.novatv.player.core.TextNorm
+
 /**
  * The "Kendi kanallarım" list: channels added one by one from the phone panel. It is kept as an
  * ordinary M3U file so it goes through the same parser as every other playlist.
@@ -45,22 +47,25 @@ object CustomPlaylist {
  * Portable channel references for "Diğer NovaTV'den eşitle" (same format on Android TV and LG
  * webOS). A key is "<sourceId>|<name>|<group>[#n]"; source ids differ between devices, so a key
  * travels as (source reference, rest of the key). The source reference is "u:<playlist URL>",
- * "b" (bundled official list) or "c" (Kendi kanallarım).
+ * "f:<normalized source name>" (local/uploaded M3U file), "b" (bundled official list) or "c"
+ * (Kendi kanallarım).
  */
 object ConfigSync {
     const val FORMAT = "novatv-config"
     const val VERSION = 1
     const val BUILTIN_REF = "b"
     const val CUSTOM_REF = "c"
+    const val FILE_PREFIX = "f:"
 
     data class Ref(val source: String, val rest: String)
 
-    /** Null for sources that cannot exist on another device (files uploaded to this TV). */
-    fun sourceRef(s: PlaylistSource): String? = when {
+    fun fileRef(name: String): String = FILE_PREFIX + TextNorm.identity(name)
+
+    fun sourceRef(s: PlaylistSource): String = when {
         s.isBuiltIn -> BUILTIN_REF
         s.isCustom -> CUSTOM_REF
         s.isUrl -> "u:" + s.location
-        else -> null
+        else -> fileRef(s.name)
     }
 
     fun toRef(key: String, refById: Map<Long, String>): Ref? {

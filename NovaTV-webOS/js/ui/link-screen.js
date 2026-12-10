@@ -156,8 +156,8 @@
                         var names;
                         setStatus(devices.length + ' cihaz bulundu', false);
                         if (err) { NV.ui.osd(err.message, 5000); return; }
-                        if (!srcs.length) { NV.ui.osd('O cihazda paylaşılacak URL kaynağı yok.', 4000); return; }
-                        names = srcs.map(function (s) { return '• ' + s.name; }).join('\n');
+                        if (!srcs.length) { NV.ui.osd('O cihazda paylaşılacak kaynak yok.', 4000); return; }
+                        names = srcs.map(function (s) { return '• ' + s.name + (s.m3u ? ' (dosya)' : ''); }).join('\n');
                         NV.dialog.confirm(srcs.length + ' kaynak bulundu', names + '\n\nHepsi bu TV\'ye eklensin mi? (Zaten ekli olanlar atlanır.)', 'Ekle', 'İptal', function () {
                             NV.link.importList(srcs, function (item, k, n) {
                                 setStatus('Ekleniyor (' + (k + 1) + '/' + n + '): ' + item.name, true);

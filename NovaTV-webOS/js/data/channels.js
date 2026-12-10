@@ -377,6 +377,25 @@
         isRefreshing: function (id) { return id === undefined ? Object.keys(refreshing).length > 0 : !!refreshing[id]; },
         hasCache: function (id) { return !!base[id]; },
 
+        /** Rebuilds M3U text from cached channels, or null when empty or larger than maxChars. */
+        exportM3u: function (id, maxChars) {
+            var list = base[id], limit = maxChars || (4 * 1024 * 1024), lines = ['#EXTM3U'], total = 8, i, c, meta, line;
+            if (!list || !list.length) return null;
+            for (i = 0; i < list.length; i++) {
+                c = list[i];
+                meta = '#EXTINF:-1';
+                if (c.tvgId) meta += ' tvg-id="' + attr(c.tvgId, 120) + '"';
+                if (c.tvgName) meta += ' tvg-name="' + attr(c.tvgName, 120) + '"';
+                if (c.logo) meta += ' tvg-logo="' + attr(c.logo, 500) + '"';
+                if (c.group) meta += ' group-title="' + attr(c.group, 80) + '"';
+                line = meta + ',' + attr(c.name, 120) + '\n' + c.url;
+                total += line.length + 1;
+                if (total > limit) return null;
+                lines.push(line);
+            }
+            return lines.join('\n') + '\n';
+        },
+
         builtinDraft: function () {
             return {
                 id: NV.BUILTIN.id, name: NV.BUILTIN.name, url: '', epgUrl: '', useProxy: false, enabled: true,

@@ -12,6 +12,7 @@
 
     var FORMAT = 'novatv-config';
     var IDLE_POLL_MS = 3000, ERROR_POLL_MS = 15000;
+    var MAX_SYNC_FILE_CHARS = 4 * 1024 * 1024;
 
     function isHttp(s) { return /^https?:\/\//i.test(String(s || '')); }
     function trim(s) { return String(s === undefined || s === null ? '' : s).replace(/^\s+|\s+$/g, ''); }
@@ -31,10 +32,11 @@
         return String(key).split('|')[1] || key;
     }
 
-    /** Portable source reference (see the Android ConfigSync): "u:<url>", "b" or "c"; null for other sources. */
+    /** Portable source reference (see the Android ConfigSync): "u:<url>", "f:<name>", "b" or "c". */
     function sourceRef(s) {
         if (s.builtin) return 'b';
         if (s.custom) return 'c';
+        if (s.file) return 'f:' + NV.identity(s.name);
         return s.url ? 'u:' + s.url : null;
     }
 
@@ -214,7 +216,7 @@
 
         /** This TV's lists in the device-independent format shared with Android TV. */
         exportConfig: function () {
-            var maps = refMaps(), list = NV.channels.sources(), sources = [], custom = NV.channels.customEntries(), renamed = [], names = NV.channels.renamedChannels(), i, r, k;
+            var maps = refMaps(), list = NV.channels.sources(), sources = [], custom = NV.channels.customEntries(), renamed = [], names = NV.channels.renamedChannels(), i, r, k, entry, m3u, inlineUsed = 0;
             function refs(keys) {
                 var out = [], j, x;
                 for (j = 0; j < keys.length; j++) { x = toRef(keys[j], maps.byId); if (x) out.push(x); }
@@ -223,7 +225,15 @@
             for (i = 0; i < list.length; i++) {
                 r = sourceRef(list[i]);
                 if (r === null || r === 'c') continue;
-                sources.push({ ref: r, name: list[i].name, url: list[i].url || '', epgUrl: list[i].epgUrl || '', enabled: !!list[i].enabled });
+                entry = { ref: r, name: list[i].name, url: list[i].url || '', epgUrl: list[i].epgUrl || '', enabled: !!list[i].enabled };
+                if (list[i].file) {
+                    m3u = NV.channels.exportM3u(list[i].id, MAX_SYNC_FILE_CHARS - inlineUsed);
+                    if (!m3u) { delete maps.byId[String(list[i].id)]; continue; }
+                    inlineUsed += m3u.length;
+                    entry.fileName = list[i].fileName || (list[i].name + '.m3u');
+                    entry.m3u = m3u;
+                }
+                sources.push(entry);
             }
             for (k in names) {
                 if (!names.hasOwnProperty(k)) continue;
@@ -252,6 +262,19 @@
                 if (o.ref === 'b') {
                     if (NV.channels.hasBuiltin()) { next(i + 1); return; }
                     NV.channels.addBuiltin(function (err) { if (err) failed.push(o.name); else added++; next(i + 1); });
+                    return;
+                }
+                if (NV.startsWith(String(o.ref || ''), 'f:')) {
+                    var m3u = String(o.m3u || ''), fname = (trim(o.name) || 'Eşitlenen liste').substring(0, 120);
+                    if ((m3u.indexOf('#EXT') < 0 && m3u.indexOf('://') < 0) ||
+                        NV.channels.sources().some(function (x) { return x.file && sourceRef(x) === o.ref; })) {
+                        next(i + 1);
+                        return;
+                    }
+                    NV.channels.importSource({ name: fname, url: '', file: true, fileName: (trim(o.fileName) || (fname + '.m3u')).substring(0, 160), m3uText: m3u, epgUrl: isHttp(o.epgUrl) ? trim(o.epgUrl) : '', enabled: true }, function (err) {
+                        if (err) failed.push(fname + ': ' + err.message); else added++;
+                        next(i + 1);
+                    });
                     return;
                 }
                 url = String(o.ref || '').indexOf('u:') === 0 ? o.ref.substring(2) : '';

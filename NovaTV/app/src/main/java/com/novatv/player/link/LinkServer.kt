@@ -135,12 +135,7 @@ class LinkServer(
                 }
                 method == "GET" && path == "/api/sources" -> {
                     if (!pinOk(s, query["key"])) return
-                    val arr = JSONArray()
-                    for (src in exportSources()) {
-                        if (!src.isUrl || src.isBuiltIn) continue
-                        arr.put(JSONObject().put("name", src.name).put("url", src.location).put("epgUrl", src.epgUrl))
-                    }
-                    respondJson(s, 200, JSONObject().put("sources", arr))
+                    respondJson(s, 200, JSONObject().put("sources", manage.exportSharedSources()))
                 }
                 else -> respondJson(s, 404, error("Bulunamadı."))
             }

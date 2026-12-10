@@ -42,8 +42,10 @@ class ManageLogicTest {
         assertEquals("501|trt 1|ulusal", ConfigSync.toKey(ref, there))
         assertEquals("502|trt haber|haber#1", ConfigSync.toKey(ConfigSync.toRef("12|trt haber|haber#1", here)!!, there))
         assertEquals("503|benim|", ConfigSync.toKey(ConfigSync.toRef("13|benim|", here)!!, there))
-        assertNull(ConfigSync.toRef("99|x|", here))        // unknown (e.g. uploaded file) source
+        assertNull(ConfigSync.toRef("99|x|", here))        // unknown source id
         assertNull(ConfigSync.toKey(ConfigSync.Ref("u:http://baska", "|x|"), there))
+        val fileSrc = PlaylistSource(14L, "Türk Kanalları", PlaylistSource.TYPE_FILE, "/tmp/tr.m3u")
+        assertEquals("f:turk kanallari", ConfigSync.sourceRef(fileSrc))
     }
 
     @Test

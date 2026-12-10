@@ -29,6 +29,32 @@ class ManageApi(private val context: Context, private val repo: ChannelRepositor
 
     fun sources(): List<PlaylistSource> = repo.sources()
 
+    /** URL and cached local M3U file sources shared via GET /api/sources?key=PIN. */
+    suspend fun exportSharedSources(): JSONArray {
+        val arr = JSONArray()
+        var inlineUsed = 0
+        for (src in repo.sources()) {
+            if (src.isBuiltIn || src.isCustom) continue
+            if (src.isUrl) {
+                arr.put(JSONObject().put("name", src.name).put("url", src.location).put("epgUrl", src.epgUrl))
+            } else {
+                val remaining = ChannelRepository.MAX_SYNC_FILE_BYTES - inlineUsed
+                if (remaining <= 0) continue
+                val m3u = repo.readPlaylistText(src.id, remaining) ?: continue
+                inlineUsed += m3u.toByteArray(Charsets.UTF_8).size
+                arr.put(
+                    JSONObject()
+                        .put("name", src.name)
+                        .put("url", "")
+                        .put("fileName", exportFileName(src))
+                        .put("m3u", m3u)
+                        .put("epgUrl", src.epgUrl)
+                )
+            }
+        }
+        return arr
+    }
+
     fun state(): JSONObject {
         val snap = repo.snapshot.value
         val favorites = repo.favorites.value.toHashSet()
@@ -220,11 +246,28 @@ class ManageApi(private val context: Context, private val repo: ChannelRepositor
         val snap = repo.snapshot.value
         val refById = HashMap<Long, String>()
         val sources = JSONArray()
+        var inlineUsed = 0
         for (s in snap.sources) {
-            val ref = ConfigSync.sourceRef(s) ?: continue
+            val ref = ConfigSync.sourceRef(s)
+            if (ref == ConfigSync.CUSTOM_REF) {
+                refById[s.id] = ref
+                continue
+            }
+            val obj = JSONObject()
+                .put("ref", ref)
+                .put("name", s.name)
+                .put("url", if (s.isUrl) s.location else "")
+                .put("epgUrl", s.epgUrl)
+                .put("enabled", s.enabled)
+            if (ref.startsWith(ConfigSync.FILE_PREFIX)) {
+                val remaining = ChannelRepository.MAX_SYNC_FILE_BYTES - inlineUsed
+                if (remaining <= 0) continue
+                val m3u = repo.readPlaylistText(s.id, remaining) ?: continue
+                inlineUsed += m3u.toByteArray(Charsets.UTF_8).size
+                obj.put("fileName", exportFileName(s)).put("m3u", m3u)
+            }
             refById[s.id] = ref
-            if (ref == ConfigSync.CUSTOM_REF) continue
-            sources.put(JSONObject().put("ref", ref).put("name", s.name).put("url", if (s.isUrl) s.location else "").put("epgUrl", s.epgUrl).put("enabled", s.enabled))
+            sources.put(obj)
         }
         val custom = JSONArray()
         for (e in repo.customEntries()) custom.put(JSONObject().put("name", e.name).put("url", e.url).put("group", e.group).put("logo", e.logo))
@@ -266,6 +309,21 @@ class ManageApi(private val context: Context, private val repo: ChannelRepositor
                 if (!repo.hasBuiltInSource()) {
                     repo.importSource(repo.builtInDraft()).onSuccess { sourcesAdded++ }.onFailure { failed.add(o.optString("name")) }
                 }
+            } else if (ref.startsWith(ConfigSync.FILE_PREFIX)) {
+                val m3u = o.optString("m3u")
+                if (m3u.isBlank() || !(m3u.contains("#EXT") || m3u.contains("://"))) continue
+                val name = o.optString("name").trim().ifBlank { "Eşitlenen liste" }.take(120)
+                if (repo.sources().any { !it.isUrl && !it.isBuiltIn && !it.isCustom && ConfigSync.fileRef(it.name) == ref }) continue
+                val epg = o.optString("epgUrl").trim().takeIf { isHttp(it) } ?: ""
+                val file = File(uploadDir(), UUID.randomUUID().toString().substring(0, 8) + ".m3u")
+                file.writeText(m3u, Charsets.UTF_8)
+                val draft = PlaylistSource(0L, name, PlaylistSource.TYPE_FILE, file.absolutePath, epgUrl = epg)
+                repo.importSource(draft)
+                    .onSuccess { sourcesAdded++ }
+                    .onFailure {
+                        file.delete()
+                        failed.add("${draft.name}: ${it.message}")
+                    }
             } else if (ref.startsWith("u:")) {
                 val url = ref.substring(2)
                 if (!isHttp(url) || repo.sources().any { it.isUrl && it.location == url }) continue
@@ -283,7 +341,10 @@ class ManageApi(private val context: Context, private val repo: ChannelRepositor
             if (repo.addCustomChannel(e).isSuccess) customAdded++
         }
         val idByRef = HashMap<String, Long>()
-        for (s in repo.sources()) ConfigSync.sourceRef(s)?.let { if (it !in idByRef) idByRef[it] = s.id }
+        for (s in repo.sources()) {
+            val ref = ConfigSync.sourceRef(s)
+            if (ref !in idByRef) idByRef[ref] = s.id
+        }
         fun keys(arr: JSONArray?): List<String> {
             if (arr == null) return emptyList()
             return (0 until arr.length()).mapNotNull { i ->
@@ -330,6 +391,16 @@ class ManageApi(private val context: Context, private val repo: ChannelRepositor
     }
 
     private fun isHttp(s: String) = s.startsWith("http://", true) || s.startsWith("https://", true)
+
+    private fun exportFileName(s: PlaylistSource): String {
+        val uploads = uploadDir().absolutePath
+        if (!s.location.startsWith(uploads) && !s.location.startsWith("content://")) {
+            val base = s.location.substringAfterLast('/').substringBefore('?').trim()
+            val lower = base.lowercase(java.util.Locale.ROOT)
+            if (lower.endsWith(".m3u") || lower.endsWith(".m3u8")) return base
+        }
+        return s.name.trim().ifBlank { "liste" } + ".m3u"
+    }
 
     private fun uploadDir() = File(context.filesDir, UPLOAD_DIR).apply { mkdirs() }
 
