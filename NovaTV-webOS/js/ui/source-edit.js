@@ -7,7 +7,7 @@
     'use strict';
 
     var K = NV.keys;
-    var MODES = ['url', 'file', 'text'];
+    var MODES = ['url', 'file', 'text', 'xtream'];
     var MAX_FILE_BYTES = 4 * 1024 * 1024;
 
     function trim(s) {
@@ -57,7 +57,8 @@
             var typeUrlBtn = typeRow.appendChild(NV.ui.button('M3U URL', 'link', 'small'));
             var typeFileBtn = typeRow.appendChild(NV.ui.button('M3U dosyası', 'file', 'small'));
             var typeTextBtn = typeRow.appendChild(NV.ui.button('M3U metni', 'list', 'small'));
-            var typeBtns = [typeUrlBtn, typeFileBtn, typeTextBtn];
+            var typeXtreamBtn = typeRow.appendChild(NV.ui.button('Xtream', 'live', 'small'));
+            var typeBtns = [typeUrlBtn, typeFileBtn, typeTextBtn, typeXtreamBtn];
             var typeGroup = NV.ui.focusGroup(typeBtns);
             form.appendChild(typeWrap);
             var typeField = { kind: 'group', group: typeGroup, wrap: typeWrap };
@@ -95,7 +96,12 @@
             var textField = { kind: 'input', el: textIn, wrap: textWrap, visible: function () { return mode === 'text'; } };
             fields.push(textField);
 
-            var epgField = addInput('EPG (XMLTV) adresi — isteğe bağlı', editing ? editing.epgUrl : '', 'http://sunucu-adresi/epg.xml');
+            var xtServerField = addInput('Xtream sunucusu', '', 'http://sunucu:8080', function () { return mode === 'xtream'; });
+            var xtUserField = addInput('Kullanıcı adı', '', 'kullanici', function () { return mode === 'xtream'; });
+            var xtPassField = addInput('Şifre', '', 'sifre', function () { return mode === 'xtream'; });
+            xtPassField.el.type = 'password';
+
+            var epgField = addInput('EPG (XMLTV) adresi — isteğe bağlı', editing ? editing.epgUrl : '', 'http://sunucu-adresi/epg.xml', function () { return mode !== 'xtream'; });
             var epgIn = epgField.el;
 
             var proxyRow = NV.el('div', 'field toggle-row');
@@ -217,6 +223,7 @@
             typeUrlBtn.addEventListener('click', function () { focusField(typeField); setMode('url'); }, false);
             typeFileBtn.addEventListener('click', function () { focusField(typeField); setMode('file'); }, false);
             typeTextBtn.addEventListener('click', function () { focusField(typeField); setMode('text'); }, false);
+            typeXtreamBtn.addEventListener('click', function () { focusField(typeField); setMode('xtream'); }, false);
             pickBtn.addEventListener('click', function () { focusField(fileField); openFilePicker(); }, false);
             proxyRow.addEventListener('click', function () { focusField(proxyField); proxyOn = !proxyOn; renderProxy(); }, false);
             saveBtn.addEventListener('click', function () { save(); }, false);
@@ -271,6 +278,24 @@
                 if (busy) return;
                 draft = editing ? NV.copy(editing) : { enabled: true };
                 draft.epgUrl = epg;
+
+                if (mode === 'xtream') {
+                    var xt = NV.m3u.xtreamUrls(xtServerField.el.value, xtUserField.el.value, xtPassField.el.value, 'm3u8');
+                    if (!xt) {
+                        status.textContent = 'Sunucu, kullanıcı adı ve şifre gerekli.';
+                        focusField(!trim(xtServerField.el.value) ? xtServerField : (!trim(xtUserField.el.value) ? xtUserField : xtPassField));
+                        return;
+                    }
+                    draft.name = name || xt.defaultName;
+                    draft.url = xt.playlistUrl;
+                    draft.epgUrl = xt.epgUrl;
+                    draft.useProxy = false;
+                    delete draft.file;
+                    delete draft.fileName;
+                    delete draft.m3uText;
+                    finishImport(draft);
+                    return;
+                }
 
                 if (mode === 'url') {
                     url = trim(urlIn.value);

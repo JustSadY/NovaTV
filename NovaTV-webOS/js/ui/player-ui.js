@@ -17,9 +17,75 @@
         var bannerTimer = null, bannerChannel = null;
         var panel, panelList, panelGroups = [], panelGroupIndex = 0, panelTimer = null;
         var menuGroup = null, menuActions = [], menuTimer = null;
+        var triedUrls = {}, sleepTimer = null, sleepUntil = 0, posterWired = false;
         var self;
 
         function $(id) { return NV.$(id); }
+
+        function effectiveAspect(ch) {
+            var per = ch ? NV.channels.channelAspect(ch.key) : null;
+            return per !== null ? per : NV.settings.get('aspectMode');
+        }
+
+        function clearSleep() {
+            if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+            sleepUntil = 0;
+        }
+
+        function sleepRemainingMin() {
+            return sleepUntil > NV.now() ? Math.max(1, Math.ceil((sleepUntil - NV.now()) / 60000)) : 0;
+        }
+
+        function setSleep(minutes) {
+            clearSleep();
+            if (minutes > 0) {
+                sleepUntil = NV.now() + minutes * 60000;
+                sleepTimer = setTimeout(function () {
+                    clearSleep();
+                    NV.ui.osd('Uyku zamanlayıcısı: yayın kapatıldı', 4000);
+                    self.close();
+                }, minutes * 60000);
+                NV.ui.osd('Uyku zamanlayıcısı: ' + minutes + ' dk');
+            } else {
+                NV.ui.osd('Uyku zamanlayıcısı kapatıldı');
+            }
+        }
+
+        function doSeek(sec) {
+            if (player.seekBy(sec)) {
+                if (current) showBanner(current);
+                NV.ui.osd((sec > 0 ? '+' : '') + sec + ' sn');
+            } else {
+                NV.ui.osd('Bu yayın geri sarmayı desteklemiyor');
+            }
+        }
+
+        function doLive() {
+            player.jumpToLive();
+            if (current) showBanner(current);
+            NV.ui.osd('Canlı yayına dönüldü');
+        }
+
+        function bindBannerPoster(url) {
+            var img = $('ib-poster'), src = NV.ui.proxyImgUrl(url);
+            if (!img) return;
+            if (!posterWired) {
+                posterWired = true;
+                img.onload = function () { NV.show(img, !!(img._src && img.naturalWidth > 0)); };
+                img.onerror = function () { NV.show(img, false); };
+            }
+            if (!src) {
+                img._src = '';
+                img.removeAttribute('src');
+                NV.show(img, false);
+                return;
+            }
+            if (img._src !== src) {
+                img._src = src;
+                NV.show(img, false);
+                img.src = src;
+            }
+        }
 
         // ------------------------------------------------------------ banner
 
@@ -30,16 +96,19 @@
         }
 
         function showBanner(ch) {
-            var nn = NV.epg.nowNext(ch), q = ch === current ? quality() : null, now = nn.now;
+            var nn = NV.epg.nowNext(ch), q = ch === current ? quality() : null, now = nn.now, offSec = ch === current ? player.liveOffsetSec() : 0;
             bannerChannel = ch;
             $('ib-number').textContent = ch.number ? String(ch.number) : '';
-            NV.ui.bindLogo($('ib-logo').parentNode, ch.logo, ch.name);
-            $('ib-name').textContent = ch.name;
+            NV.ui.bindLogo($('ib-logo').parentNode, ch.logo || NV.epg.channelIcon(ch), ch.name);
+            $('ib-name').textContent = (NV.channels.isChannelLocked(ch) ? '🔒 ' : '') + ch.name;
             NV.show($('ib-fav'), NV.channels.isFavorite(ch.key));
             $('ib-source').textContent = ch.sourceName || '';
             NV.show($('ib-source'), !!ch.multi);
             $('ib-quality').textContent = q || '';
             NV.show($('ib-quality'), !!q);
+            $('ib-offset').textContent = '−' + offSec + ' sn';
+            NV.show($('ib-offset'), offSec > 0);
+            bindBannerPoster(now && now[4] ? now[4] : '');
             $('ib-group').textContent = ch.group || 'Diğer';
             $('ib-clock').textContent = NV.hm(NV.now());
             if (now) {
@@ -89,23 +158,30 @@
             return snap.channels;
         }
 
+        function tuneGuarded(ch, withBanner) {
+            NV.parental.guard(ch, function () { tuneNow(ch, withBanner); });
+        }
+
         function tuneNow(ch, withBanner) {
             if (tuneTimer) { clearTimeout(tuneTimer); tuneTimer = null; }
             pendingTune = null;
             if (current && current.key !== ch.key) NV.settings.setPreviousKey(current.key);
             current = ch;
+            triedUrls = {};
+            if (ch && ch.url) triedUrls[ch.url] = true;
             readyKey = null;
             lastTuneAt = NV.now();
             hideError();
             if (withBanner !== false) showBanner(ch);
             if (panelList) panelList.refresh();
             player.play(ch);
+            player.setAspect(effectiveAspect(ch));
             NV.settings.setLastChannel(ch);
             NV.channels.addRecent(ch.key);
         }
 
         function zap(delta) {
-            var base = pendingTune || current, all = NV.channels.snapshot().channels, list = groupChannels(zapGroup), i, idx = -1, target, now;
+            var base = pendingTune || current, all = NV.channels.snapshot().channels, list = groupChannels(zapGroup), i, idx = -1, steps, skip = !!NV.settings.get('skipBroken'), target, now;
             if (base) for (i = 0; i < list.length; i++) if (list[i].key === base.key) { idx = i; break; }
             if (idx < 0) {
                 list = all;
@@ -113,22 +189,27 @@
             }
             if (!list.length) return;
             idx = idx < 0 ? (delta > 0 ? 0 : list.length - 1) : ((idx + delta) % list.length + list.length) % list.length;
+            if (skip && list.length > 1) {
+                for (steps = 0; steps < list.length && NV.channels.isBroken(list[idx].key); steps++) {
+                    idx = ((idx + delta) % list.length + list.length) % list.length;
+                }
+            }
             target = list[idx];
             showBanner(target);
             now = NV.now();
             if (!pendingTune && now - lastTuneAt > ZAP_IMMEDIATE_GAP) {
-                tuneNow(target, false);
+                tuneGuarded(target, false);
             } else {
                 // Rapid presses only move the banner; the stream opens when the user stops.
                 pendingTune = target;
                 if (tuneTimer) clearTimeout(tuneTimer);
-                tuneTimer = setTimeout(function () { tuneTimer = null; if (pendingTune) tuneNow(pendingTune, false); }, ZAP_DEBOUNCE);
+                tuneTimer = setTimeout(function () { tuneTimer = null; if (pendingTune) tuneGuarded(pendingTune, false); }, ZAP_DEBOUNCE);
             }
         }
 
         function recall() {
             var prev = NV.channels.snapshot().byKey(NV.settings.previousKey());
-            if (prev) tuneNow(prev);
+            if (prev) tuneGuarded(prev);
         }
 
         // ------------------------------------------------------------ number entry
@@ -158,7 +239,7 @@
             closePanel();
             closeMenu();
             zapGroup = 'all';
-            tuneNow(ch);
+            tuneGuarded(ch);
         }
 
         // ------------------------------------------------------------ channel panel
@@ -237,7 +318,7 @@
             }
             if (code === K.OK && ch) {
                 zapGroup = panelGroups[panelGroupIndex].id;
-                if (current && ch.key === current.key) closePanel(); else tuneNow(ch);
+                if (current && ch.key === current.key) closePanel(); else tuneGuarded(ch);
                 return true;
             }
             if ((code === K.YELLOW || code === K.RED) && ch) {
@@ -251,24 +332,34 @@
         // ------------------------------------------------------------ quick menu
 
         function openMenu() {
-            var ch = current, items = $('qmenu-items'), aspects = ['Sığdır', 'Ekranı doldur', 'Yakınlaştır'], defs, i, row, els = [];
+            var ch = current, items = $('qmenu-items'), aspects = ['Sığdır', 'Ekranı doldur', 'Yakınlaştır'];
+            var globalAsp = NV.settings.get('aspectMode') || 0, perAsp = ch ? NV.channels.channelAspect(ch.key) : null;
+            var sleepOpts = [0, 15, 30, 60, 90], rem = sleepRemainingMin(), defs, i, row, els = [];
             if (!ch) return;
             hideBanner();
             closePanel();
             defs = [
                 ['star', NV.channels.isFavorite(ch.key) ? 'Favorilerden çıkar' : 'Favorilere ekle', function () { toggleFavorite(ch); }],
-                ['aspect', 'Görüntü: ' + aspects[NV.settings.get('aspectMode')], function () {
-                    NV.dialog.options('Görüntü oranı', aspects, NV.settings.get('aspectMode'), function (k) {
-                        NV.settings.set('aspectMode', k);
-                        player.setAspect(k);
-                    });
-                }],
-                ['list', 'Kanal listesi', function () { openPanel(zapGroup); }],
-                ['guide', 'Program rehberi', function () { showGuide(ch); }],
-                ['refresh', 'Yayını yeniden yükle', function () { hideError(); player.retryNow(); }],
-                ['info', 'Yayın bilgisi', function () { showStreamInfo(ch); }],
-                ['home', 'Ana menü', function () { self.close(); }]
+                ['chevron_left', '15 sn geri sar', function () { doSeek(-15); }],
+                ['chevron_right', '15 sn ileri sar', function () { doSeek(15); }]
             ];
+            if (player.liveOffsetSec() > 0) defs.push(['play', 'Canlıya dön', doLive]);
+            defs.push(['aspect', 'Görüntü: ' + (perAsp === null ? 'Varsayılan' : aspects[perAsp]), function () {
+                NV.dialog.options('Kanal görüntü oranı', ['Varsayılan (' + aspects[globalAsp] + ')'].concat(aspects), perAsp === null ? 0 : perAsp + 1, function (k) {
+                    NV.channels.setChannelAspect(ch.key, k === 0 ? null : k - 1);
+                    player.setAspect(effectiveAspect(ch));
+                });
+            }]);
+            defs.push(['history', 'Uyku: ' + (rem ? rem + ' dk' : 'Kapalı'), function () {
+                NV.dialog.options('Uyku zamanlayıcısı', ['Kapalı', '15 dakika', '30 dakika', '60 dakika', '90 dakika'], rem ? -1 : 0, function (k) {
+                    setSleep(sleepOpts[k]);
+                });
+            }]);
+            defs.push(['list', 'Kanal listesi', function () { openPanel(zapGroup); }]);
+            defs.push(['guide', 'Program rehberi', function () { showGuide(ch); }]);
+            defs.push(['refresh', 'Yayını yeniden yükle', function () { hideError(); triedUrls = {}; if (current) triedUrls[current.url] = true; player.retryNow(); }]);
+            defs.push(['info', 'Yayın bilgisi', function () { showStreamInfo(ch); }]);
+            defs.push(['home', 'Ana menü', function () { self.close(); }]);
             NV.clear(items);
             menuActions = [];
             for (i = 0; i < defs.length; i++) {
@@ -372,7 +463,11 @@
             case K.PLAY: case K.PAUSE: case K.PLAY_PAUSE:
                 player.togglePause();
                 if (player.isPaused()) NV.ui.osd('Duraklatıldı');
+                else if (current) showBanner(current);
                 return true;
+            case K.RW: doSeek(-15); return true;
+            case K.FF: doSeek(15); return true;
+            case K.STOP: doLive(); return true;
             default: return false;
             }
         }
@@ -401,12 +496,30 @@
                         refreshBanner();
                     },
                     onInfo: function () {
-                        player.setAspect(NV.settings.get('aspectMode'));
+                        player.setAspect(effectiveAspect(current));
                         refreshBanner();
                     },
                     onProblem: function (ch, message, attempt, max, fatal, permanent, clientError) {
+                        var alts, ai, nextAlt;
                         if (!current || ch.key !== current.key) return;
-                        if (fatal) NV.channels.markBroken(ch.key);
+                        if (fatal) {
+                            alts = NV.channels.snapshot().alternatesOf(current);
+                            for (ai = 0; ai < alts.length; ai++) {
+                                if (!triedUrls[alts[ai].url]) {
+                                    triedUrls[alts[ai].url] = true;
+                                    nextAlt = NV.copy(alts[ai]);
+                                    nextAlt.key = current.key;
+                                    nextAlt.number = current.number;
+                                    current = nextAlt;
+                                    readyKey = null;
+                                    hideError();
+                                    NV.ui.osd('Yedek kaynağa geçiliyor: ' + (alts[ai].sourceName || alts[ai].name), 3500);
+                                    player.play(nextAlt);
+                                    return;
+                                }
+                            }
+                            NV.channels.markBroken(ch.key);
+                        }
                         if (permanent) showError(ch, message, '');
                         else if (fatal || attempt >= 2 || clientError) showError(ch, message, fatal ? 'Kanal arka planda yeniden denenecek.' : 'Yeniden bağlanılıyor… (' + attempt + '/' + max + ')');
                     }
@@ -434,20 +547,43 @@
 
             /** Opens fullscreen playback of ch. group: 'all' | 'fav' | 'g:<name>'. */
             open: function (ch, group, withList) {
-                zapGroup = group || 'all';
-                if (!visible) {
-                    visible = true;
-                    NV.show(root, true);
-                    NV.home.setVisible(false); // nothing composited behind the video on a weak GPU
-                    NV.input.push(layer);
+                NV.parental.guard(ch, function () {
+                    zapGroup = group || 'all';
+                    if (!visible) {
+                        visible = true;
+                        NV.show(root, true);
+                        NV.home.setVisible(false); // nothing composited behind the video on a weak GPU
+                        NV.input.push(layer);
+                    }
+                    tuneNow(ch);
+                    if (withList) setTimeout(function () { openPanel(zapGroup); }, 300);
+                });
+            },
+
+            handleRemote: function (cmd) {
+                var ch;
+                if (!cmd) return;
+                if (cmd.type === 'play') {
+                    ch = NV.channels.snapshot().byKey(cmd.key);
+                    if (ch) self.open(ch, 'all', false);
+                } else if (cmd.type === 'step') {
+                    if (visible) zap(cmd.delta > 0 ? 1 : -1);
+                    else NV.home.openPlayer(false);
+                } else if (cmd.type === 'pause' && visible) {
+                    player.togglePause();
+                    if (player.isPaused()) NV.ui.osd('Duraklatıldı');
+                    else if (current) showBanner(current);
+                } else if (cmd.type === 'seek' && visible) {
+                    doSeek(cmd.deltaSec || 0);
+                } else if (cmd.type === 'live' && visible) {
+                    doLive();
                 }
-                tuneNow(ch);
-                if (withList) setTimeout(function () { openPanel(zapGroup); }, 300);
             },
 
             close: function () {
                 if (!visible) return;
                 visible = false;
+                clearSleep();
                 cancelNumber();
                 closeMenu();
                 closePanel();

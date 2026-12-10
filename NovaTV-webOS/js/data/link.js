@@ -138,6 +138,21 @@
             return { cancel: function () { cancelled = true; } };
         },
 
+        /** Reads the full sync config exported by an Android NovaTV 1.2.0+ TV (GET /api/sync?key=PIN). */
+        fetchSync: function (device, pin, cb) {
+            NV.http.getJson(device.base + '/api/sync?key=' + encodeURIComponent(pin), { timeout: 20000, maxLength: 8 * 1024 * 1024 }, function (err, data) {
+                if (err) {
+                    cb({
+                        status: err.status,
+                        message: err.status === 403 ? 'PIN hatalı. Diğer TV\'nin ekranındaki 4 haneli kodu girin.' : (err.status === 429 ? 'Çok fazla hatalı PIN. 30 saniye bekleyin.' : err.message)
+                    });
+                    return;
+                }
+                if (!data || !data.config) { cb({ status: 404, message: 'Tam eşitleme yanıtı alınamadı.' }); return; }
+                cb(null, data.config);
+            });
+        },
+
         /** Reads the sources another NovaTV TV shares (needs the PIN shown on that TV). */
         fetchShared: function (device, pin, cb) {
             NV.http.getJson(device.base + '/api/sources?key=' + encodeURIComponent(pin), { timeout: 20000, maxLength: 8 * 1024 * 1024 }, function (err, data) {
@@ -149,22 +164,28 @@
             });
         },
 
-        /** Imports URL and inline M3U file sources one by one, skipping ones this TV already has. cb(added, skipped, failed[]). */
-        importList: function (list, onEach, cb) {
+        /**
+         * Imports URL and inline M3U file sources one by one.
+         * opts.overwriteFiles: reuse existing file source id matching name identity instead of skipping.
+         * cb(added, skipped, failed[]).
+         */
+        importList: function (list, onEach, cb, opts) {
+            var overwriteFiles = !!(opts && opts.overwriteFiles);
             var existing = {}, existingFiles = {}, added = 0, skipped = 0, failed = [], i, srcs = NV.channels.sources();
             for (i = 0; i < srcs.length; i++) {
                 if (srcs[i].url) existing[srcs[i].url] = true;
-                else if (srcs[i].file) existingFiles[NV.identity(srcs[i].name)] = true;
+                else if (srcs[i].file && !existingFiles.hasOwnProperty(NV.identity(srcs[i].name))) existingFiles[NV.identity(srcs[i].name)] = srcs[i].id;
             }
             (function next(k) {
-                var item, name, fkey, draft;
+                var item, name, fkey, existingId, draft;
                 if (k >= list.length) { cb(added, skipped, failed); return; }
                 item = list[k];
                 name = item.name || 'Ağdan gelen liste';
                 if (item.m3u) {
                     fkey = NV.identity(item.name || item.fileName || 'liste');
-                    if (existingFiles[fkey]) { skipped++; next(k + 1); return; }
-                    existingFiles[fkey] = true;
+                    existingId = existingFiles.hasOwnProperty(fkey) ? existingFiles[fkey] : null;
+                    if (existingId !== null && !overwriteFiles) { skipped++; next(k + 1); return; }
+                    if (existingId === null) existingFiles[fkey] = -1;
                     draft = {
                         name: name,
                         url: '',
@@ -174,6 +195,7 @@
                         epgUrl: item.epgUrl || '',
                         enabled: true
                     };
+                    if (existingId !== null && existingId > 0) draft.id = existingId;
                 } else {
                     if (!item.url || existing[item.url]) { skipped++; next(k + 1); return; }
                     existing[item.url] = true;

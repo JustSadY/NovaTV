@@ -155,4 +155,32 @@
             setTimeout(focusInput, 50);
         }
     };
+
+    // Session-scoped parental PIN guard (unlocks last until app restart or explicit relock).
+    var unlockedKeys = {};
+    var unlockedGroups = {};
+
+    NV.parental = {
+        isEnabled: function () { return !!(NV.settings.get('parentalPin') || ''); },
+        clearSession: function () { unlockedKeys = {}; unlockedGroups = {}; },
+        verifyPin: function (title, onMatch) {
+            var pin = String(NV.settings.get('parentalPin') || '');
+            if (!pin) { onMatch(); return; }
+            NV.dialog.input(title || 'Ebeveyn PIN kodu', '', { hint: '4 haneli PIN', numeric: true }, function (entered) {
+                if (entered === pin) onMatch();
+                else if (NV.ui && NV.ui.osd) NV.ui.osd('PIN hatalı.');
+            });
+        },
+        guard: function (ch, onAllowed) {
+            var pin = String(NV.settings.get('parentalPin') || ''), g;
+            if (!pin || !ch || !NV.channels.isChannelLocked(ch)) { onAllowed(); return; }
+            g = ch.group || '';
+            if (unlockedKeys[ch.key] || (NV.channels.isGroupLocked(g) && unlockedGroups[g])) { onAllowed(); return; }
+            this.verifyPin('Kilitli kanal — PIN', function () {
+                unlockedKeys[ch.key] = true;
+                if (NV.channels.isGroupLocked(g)) unlockedGroups[g] = true;
+                onAllowed();
+            });
+        }
+    };
 }(NV));

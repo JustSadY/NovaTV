@@ -44,7 +44,16 @@
   .sub { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .star { background: none; border: 0; font-size: 22px; color: var(--muted); padding: 4px 6px; }
   .star.on { color: var(--warn); }
+  .play-btn { background: none; border: 0; font-size: 16px; color: var(--accent2); padding: 6px; flex: 0 0 auto; }
+  .handle { cursor: grab; touch-action: none; user-select: none; color: var(--muted); font-size: 20px; padding: 4px 6px; flex: 0 0 auto; }
+  .item.dragging { opacity: .45; background: var(--card2); border-radius: 10px; }
+  .remote { display: flex; gap: 6px; margin-bottom: 10px; }
+  .remote button { flex: 1; padding: 9px 4px; font-size: 14px; text-align: center; }
+  .bar-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 4px 0 6px; }
+  .chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text); font-size: 14px; }
+  .chk input { width: auto; padding: 0; }
   .badge { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--card2); color: var(--muted); margin-left: 6px; vertical-align: 1px; }
+  .badge.warn { background: #3A2C14; color: var(--warn); }
   .err { color: var(--err); font-size: 14px; } .okc { color: var(--ok); }
   .muted { color: var(--muted); font-size: 14px; }
   .more { width: 100%; margin-top: 10px; }
@@ -85,14 +94,34 @@
 
   <!-- channels -->
   <section id="tab-channels" class="hide">
+    <div class="remote" id="remoteBar">
+      <button class="b ghost" data-r="prev">CH −</button>
+      <button class="b ghost" data-r="rw">−15s</button>
+      <button class="b ghost" data-r="pause">⏯</button>
+      <button class="b ghost" data-r="ff">+15s</button>
+      <button class="b ghost" data-r="next">CH +</button>
+      <button class="b ghost" data-r="live">Canlı</button>
+    </div>
     <input id="q" type="search" placeholder="Kanal ara (ad, grup, numara)">
     <div class="chips" id="filters">
       <button class="chip on" data-f="all">Tümü</button>
       <button class="chip" data-f="fav">Favoriler</button>
+      <button class="chip" data-f="broken" id="brokenChip">Çalışmayanlar</button>
+      <button class="chip" data-f="groups">Kategoriler</button>
       <button class="chip" data-f="custom">Kendi kanallarım</button>
       <button class="chip" data-f="hidden">Gizlenenler</button>
     </div>
-    <div class="muted" id="chCount"></div>
+    <div class="bar-meta">
+      <div class="muted" id="chCount"></div>
+      <div class="row-btns" style="margin-top:0">
+        <button class="b ghost small hide" id="sortBtn">Sırala</button>
+        <button class="b small hide" id="sortSave">Kaydet</button>
+        <button class="b ghost small hide" id="sortCancel">İptal</button>
+        <button class="b ghost small hide" id="probeBtn">Ölü kanalları tara</button>
+        <button class="b danger small hide" id="hideBrokenBtn">Çalışmayanları gizle</button>
+      </div>
+    </div>
+    <div class="muted hide" id="probeStatus" style="margin-bottom:6px"></div>
     <div class="list" id="chList"></div>
     <button class="b ghost more hide" id="moreBtn">Daha fazla göster</button>
   </section>
@@ -110,8 +139,17 @@
       <label for="aName">Ad (isteğe bağlı)</label><input id="aName" placeholder="Örn. Ev listesi">
       <label for="aUrl">M3U / M3U8 adresi</label><input id="aUrl" type="url" inputmode="url" placeholder="http://… veya https://…">
       <label for="aFile">…ya da telefondaki M3U dosyası (en fazla 8 MB)</label><input id="aFile" type="file" accept=".m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl,application/x-mpegurl,text/plain">
+      <label class="chk"><input id="aOverwrite" type="checkbox" checked> Aynı adlı yerel dosya kaynağını güncelle (favoriler korunur)</label>
       <label for="aEpg">EPG (XMLTV) adresi — isteğe bağlı</label><input id="aEpg" type="url" inputmode="url" placeholder="http://…/epg.xml.gz">
       <div class="row-btns"><button class="b" id="aBtn">TV'ye ekle</button></div>
+    </div>
+    <h2>Xtream Codes ile ekle</h2>
+    <div class="card">
+      <label for="xName">Ad (isteğe bağlı)</label><input id="xName" placeholder="Örn. Sağlayıcım">
+      <label for="xServer">Sunucu adresi</label><input id="xServer" type="url" inputmode="url" placeholder="http://sunucu:8080">
+      <label for="xUser">Kullanıcı adı</label><input id="xUser" autocomplete="off">
+      <label for="xPass">Şifre</label><input id="xPass" type="password" autocomplete="off">
+      <div class="row-btns"><button class="b" id="xBtn">Xtream ekle</button></div>
     </div>
     <h2>Tek kanal ekle</h2>
     <div class="card">
@@ -126,6 +164,7 @@
 
   <!-- sync -->
   <section id="tab-sync" class="hide">
+    <label class="chk" style="margin:0 0 12px"><input id="sOverwrite" type="checkbox" checked> Mevcut yerel dosya kaynaklarını güncelle (favoriler korunur)</label>
     <h2>Başka bir NovaTV'den al</h2>
     <div class="card">
       <p class="muted" style="margin-top:0">Diğer TV'nin kaynakları, kendi kanalları, favorileri, gizlenen kanalları ve kanal adları bu TV'ye <b>eklenir</b>; bu TV'deki hiçbir şey silinmez. Diğer TV'de "Telefondan yönet" ekranını açıp oradaki adresi ve PIN'i girin. LG TV için NovaTV proxy'sinin adresini girin.</p>
@@ -159,6 +198,7 @@
   var TOKEN_KEY = 'novatv.token.' + (TV || location.host);
   var token = localStorage.getItem(TOKEN_KEY) || '';
   var state = null, tab = 'channels', filter = 'all', shown = 150;
+  var sortMode = false, draftOrder = [], probing = false, probeStop = false;
   var $ = function (id) { return document.getElementById(id); };
 
   // ---------------------------------------------------------------- api
@@ -261,13 +301,127 @@
   });
   Array.prototype.forEach.call(document.querySelectorAll('#filters .chip'), function (c) {
     c.onclick = function () {
+      sortMode = false; draftOrder = [];
       filter = c.getAttribute('data-f'); shown = 150;
       Array.prototype.forEach.call(document.querySelectorAll('#filters .chip'), function (x) { x.classList.toggle('on', x === c); });
       renderChannels();
     };
   });
-  $('q').oninput = function () { shown = 150; renderChannels(); };
+  $('q').oninput = function () { if (sortMode) { sortMode = false; draftOrder = []; } shown = 150; renderChannels(); };
   $('moreBtn').onclick = function () { shown += 300; renderChannels(); };
+
+  Array.prototype.forEach.call(document.querySelectorAll('#remoteBar button'), function (b) {
+    b.onclick = function () {
+      var act = b.getAttribute('data-r');
+      if (act === 'prev') run(b, 'remote.step', { delta: -1 });
+      else if (act === 'next') run(b, 'remote.step', { delta: 1 });
+      else if (act === 'pause') run(b, 'remote.pause', {});
+      else if (act === 'rw') run(b, 'remote.seek', { deltaSec: -15 });
+      else if (act === 'ff') run(b, 'remote.seek', { deltaSec: 15 });
+      else if (act === 'live') run(b, 'remote.seek', { deltaSec: 0 });
+    };
+  });
+
+  $('sortBtn').onclick = function () {
+    sortMode = true;
+    draftOrder = state.channels.slice();
+    renderChannels();
+  };
+  $('sortCancel').onclick = function () { sortMode = false; draftOrder = []; renderChannels(); };
+  $('sortSave').onclick = async function () {
+    var r = await run(this, 'order.set', { keys: draftOrder.map(function (c) { return c.key; }) });
+    if (r) { sortMode = false; draftOrder = []; renderChannels(); }
+  };
+
+  function filteredChannels() {
+    var q = norm($('q').value.trim()), items;
+    if (filter === 'hidden') items = state.hidden || [];
+    else items = (state.channels || []).filter(function (c) {
+      return filter === 'fav' ? c.favorite : filter === 'custom' ? c.custom : filter === 'broken' ? c.broken : true;
+    });
+    if (q) items = items.filter(function (c) { return norm(c.name).indexOf(q) >= 0 || norm(c.group).indexOf(q) >= 0 || String(c.number) === q; });
+    return items;
+  }
+
+  $('probeBtn').onclick = async function () {
+    if (probing) { probeStop = true; return; }
+    var targets = filteredChannels().map(function (c) { return c.key; });
+    if (!targets.length) return;
+    probing = true; probeStop = false;
+    $('probeBtn').textContent = 'Durdur';
+    $('probeStatus').classList.remove('hide');
+    var done = 0, okN = 0, failN = 0, unkN = 0, i, batch, r, k, v;
+    for (i = 0; i < targets.length && !probeStop; i += 12) {
+      batch = targets.slice(i, i + 12);
+      $('probeStatus').textContent = 'Taranıyor: ' + done + ' / ' + targets.length + ' (' + okN + ' açık, ' + failN + ' çalışmıyor' + (unkN ? ', ' + unkN + ' belirsiz' : '') + ')';
+      try {
+        r = await api.cmd('channel.probe', { keys: batch });
+        for (k in r.results) {
+          v = r.results[k];
+          if (v === 'ok') okN++; else if (v === 'fail') failN++; else if (v === 'unknown') unkN++;
+        }
+        done += batch.length;
+      } catch (e) {
+        if (e.status === 401) { probing = false; forget(); return; }
+        toast(e.message, true);
+        break;
+      }
+    }
+    probing = false;
+    $('probeBtn').textContent = 'Ölü kanalları tara';
+    $('probeStatus').textContent = (probeStop ? 'Durduruldu: ' : 'Tamamlandı: ') + done + ' kanal tarandı — ' + okN + ' açık, ' + failN + ' çalışmıyor' + (unkN ? ', ' + unkN + ' belirsiz' : '') + '.';
+    try { state = (await api.state()).state; } catch (e) { /* ignore */ }
+    render();
+  };
+
+  $('hideBrokenBtn').onclick = function () {
+    var keys = (state.channels || []).filter(function (c) { return c.broken; }).map(function (c) { return c.key; });
+    if (!keys.length) return;
+    if (!confirm(keys.length + ' çalışmayan kanal gizlensin mi? "Gizlenenler"den geri getirebilirsiniz.')) return;
+    run(this, 'channel.hideMany', { keys: keys });
+  };
+
+  function moveDraft(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= draftOrder.length || to >= draftOrder.length) return;
+    draftOrder.splice(to, 0, draftOrder.splice(from, 1)[0]);
+    renderChannels();
+  }
+
+  function renderGroups(list) {
+    var groups = state.groups || [], hiddenG = state.hiddenGroups || [], q = norm($('q').value.trim());
+    if (q) {
+      groups = groups.filter(function (g) { return norm(g.name || 'Diğer').indexOf(q) >= 0; });
+      hiddenG = hiddenG.filter(function (g) { return norm(g || 'Diğer').indexOf(q) >= 0; });
+    }
+    $('chCount').textContent = groups.length + ' kategori' + (hiddenG.length ? ' • ' + hiddenG.length + ' gizli' : '');
+    groups.forEach(function (g, idx) {
+      var row = el('div', 'item'), main = el('div', 'main');
+      main.appendChild(el('div', 'name', (g.locked ? '🔒 ' : '') + (g.name || 'Diğer')));
+      main.appendChild(el('div', 'sub', g.count + ' kanal'));
+      row.appendChild(main);
+      var up = btn('↑', 'ghost small', function () { run(this, 'group.move', { group: g.name, delta: -1 }); });
+      var dn = btn('↓', 'ghost small', function () { run(this, 'group.move', { group: g.name, delta: 1 }); });
+      if (idx === 0) up.disabled = true;
+      if (idx === groups.length - 1) dn.disabled = true;
+      row.appendChild(up);
+      row.appendChild(dn);
+      row.appendChild(btn('Gizle', 'danger small', function () { run(this, 'group.hide', { group: g.name, hidden: true }); }));
+      list.appendChild(row);
+    });
+    if (hiddenG.length) {
+      list.appendChild(el('h2', null, 'Gizlenen kategoriler'));
+      hiddenG.forEach(function (g) {
+        var row = el('div', 'item'), main = el('div', 'main');
+        main.appendChild(el('div', 'name', g || 'Diğer'));
+        row.appendChild(main);
+        row.appendChild(btn('Geri getir', 'ghost small', function () { run(this, 'group.hide', { group: g, hidden: false }); }));
+        list.appendChild(row);
+      });
+    }
+    if (!groups.length && !hiddenG.length) list.appendChild(el('p', 'muted', 'Kategori bulunamadı.'));
+  }
+
+  var dragFrom = -1;
 
   function render() {
     if (!state) return;
@@ -278,27 +432,78 @@
   }
 
   function renderChannels() {
-    var list = $('chList'), q = norm($('q').value.trim()), items, i, c, row, total;
+    var list = $('chList'), q = $('q').value.trim(), brokenN = (state.channels || []).filter(function (c) { return c.broken; }).length;
+    $('brokenChip').textContent = brokenN ? 'Çalışmayanlar (' + brokenN + ')' : 'Çalışmayanlar';
+    var canSort = filter === 'all' && !q && (state.channels || []).length > 1 && !probing;
+    $('sortBtn').classList.toggle('hide', sortMode || !canSort);
+    $('sortSave').classList.toggle('hide', !sortMode);
+    $('sortCancel').classList.toggle('hide', !sortMode);
+    $('probeBtn').classList.toggle('hide', sortMode || filter === 'hidden' || filter === 'groups');
+    $('hideBrokenBtn').classList.toggle('hide', sortMode || probing || !brokenN || filter === 'groups' || filter === 'hidden');
     list.innerHTML = '';
-    if (filter === 'hidden') items = state.hidden;
-    else items = state.channels.filter(function (c) { return filter === 'fav' ? c.favorite : filter === 'custom' ? c.custom : true; });
-    if (q) items = items.filter(function (c) { return norm(c.name).indexOf(q) >= 0 || norm(c.group).indexOf(q) >= 0 || String(c.number) === q; });
-    total = items.length;
-    $('chCount').textContent = total + ' kanal' + (filter === 'hidden' ? ' gizli' : '');
+    if (filter === 'groups') { $('moreBtn').classList.add('hide'); renderGroups(list); return; }
+    var items = sortMode ? draftOrder : filteredChannels(), total = items.length, i, c, row;
+    $('chCount').textContent = sortMode ? 'Sürükleyerek veya ↑↓ ile sıralayın (' + total + ' kanal)' : (total + ' kanal' + (filter === 'hidden' ? ' gizli' : ''));
     for (i = 0; i < Math.min(total, shown); i++) {
       c = items[i];
       row = el('div', 'item');
-      row.appendChild(el('div', 'num', filter === 'hidden' ? '–' : c.number));
+      row.setAttribute('data-idx', String(i));
+      if (sortMode) {
+        var h = el('span', 'handle', '⠿');
+        row.draggable = true;
+        row.ondragstart = (function (ix, rEl) { return function () { dragFrom = ix; rEl.classList.add('dragging'); }; })(i, row);
+        row.ondragend = (function (rEl) { return function () { dragFrom = -1; rEl.classList.remove('dragging'); }; })(row);
+        row.ondragover = function (e) { e.preventDefault(); };
+        row.ondrop = (function (ix) { return function (e) { e.preventDefault(); if (dragFrom >= 0) moveDraft(dragFrom, ix); dragFrom = -1; }; })(i);
+        h.onpointerdown = (function (ix, rEl, hEl) {
+          return function (e) {
+            if (e.pointerType === 'mouse') return;
+            e.preventDefault();
+            try { hEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+            rEl.classList.add('dragging');
+            var target = ix;
+            function onMove(ev) {
+              var under = document.elementFromPoint(ev.clientX, ev.clientY);
+              while (under && (!under.getAttribute || under.getAttribute('data-idx') === null)) under = under.parentNode;
+              if (under) target = parseInt(under.getAttribute('data-idx'), 10);
+            }
+            function onUp() {
+              rEl.classList.remove('dragging');
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
+              if (!isNaN(target) && target !== ix) moveDraft(ix, target);
+            }
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+          };
+        })(i, row, h);
+        row.appendChild(h);
+      }
+      row.appendChild(el('div', 'num', filter === 'hidden' ? '–' : (sortMode ? i + 1 : c.number)));
       var main = el('div', 'main');
-      var nm = el('div', 'name', c.name);
+      var nm = el('div', 'name', (c.locked ? '🔒 ' : '') + c.name);
       if (c.custom) nm.appendChild(el('span', 'badge', 'kendi'));
       if (c.renamed) nm.appendChild(el('span', 'badge', 'adı değişti'));
+      if (c.broken) nm.appendChild(el('span', 'badge warn', 'çalışmıyor'));
       main.appendChild(nm);
       main.appendChild(el('div', 'sub', [c.group, c.sourceName].filter(Boolean).join(' • ')));
       row.appendChild(main);
-      if (filter === 'hidden') {
+      if (sortMode) {
+        var ub = btn('↑', 'ghost small', (function (ix) { return function () { moveDraft(ix, ix - 1); }; })(i));
+        var db = btn('↓', 'ghost small', (function (ix) { return function () { moveDraft(ix, ix + 1); }; })(i));
+        if (i === 0) ub.disabled = true;
+        if (i === total - 1) db.disabled = true;
+        row.appendChild(ub);
+        row.appendChild(db);
+      } else if (filter === 'hidden') {
         row.appendChild(btn('Geri getir', 'ghost small', (function (ch) { return function () { run(this, 'channel.restore', { key: ch.key }); }; })(c)));
       } else {
+        var pl = el('button', 'play-btn', '▶');
+        pl.setAttribute('aria-label', 'TV\'de aç');
+        pl.onclick = (function (ch) { return function (e) { e.stopPropagation(); run(this, 'remote.play', { key: ch.key }); }; })(c);
+        row.appendChild(pl);
         var st = el('button', 'star' + (c.favorite ? ' on' : ''), c.favorite ? '★' : '☆');
         st.setAttribute('aria-label', 'Favori');
         st.onclick = (function (ch) { return function (e) { e.stopPropagation(); run(this, 'channel.favorite', { key: ch.key, on: !ch.favorite }); }; })(c);
@@ -308,7 +513,7 @@
       list.appendChild(row);
     }
     $('moreBtn').classList.toggle('hide', total <= shown);
-    if (!total) list.appendChild(el('p', 'muted', filter === 'hidden' ? 'Gizlenen kanal yok.' : 'Kanal bulunamadı.'));
+    if (!total) list.appendChild(el('p', 'muted', filter === 'hidden' ? 'Gizlenen kanal yok.' : (filter === 'broken' ? 'Çalışmayan işaretli kanal yok.' : 'Kanal bulunamadı.')));
   }
 
   function editChannel(c) {
@@ -408,10 +613,21 @@
     try { file = await readFile($('aFile'), 8 * 1048576); } catch (e) { toast(e.message, true); return; }
     if (!file && !/^https?:\/\//i.test(url)) { toast('M3U adresini girin veya bir dosya seçin.', true); return; }
     var args = { name: $('aName').value.trim() || (file ? file.name.replace(/\.[^.]+$/, '') : ''), epgUrl: $('aEpg').value.trim() };
-    if (file) args.m3u = file.text; else args.url = url;
+    if (file) { args.m3u = file.text; args.fileName = file.name; args.overwrite = $('aOverwrite').checked; } else args.url = url;
     toast('TV listeyi yüklüyor…');
     var r = await run(me, 'source.add', args);
     if (r) { $('aName').value = ''; $('aUrl').value = ''; $('aFile').value = ''; $('aEpg').value = ''; }
+  };
+  $('xBtn').onclick = async function () {
+    var s = $('xServer').value.trim().replace(/\/+$/, ''), u = $('xUser').value.trim(), p = $('xPass').value.trim();
+    if (!s || !u || !p) { toast('Sunucu, kullanıcı adı ve şifre gerekli.', true); return; }
+    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+    var out = state && state.device && state.device.platform === 'webos' ? 'm3u8' : 'ts';
+    var q = 'username=' + encodeURIComponent(u) + '&password=' + encodeURIComponent(p);
+    var name = $('xName').value.trim() || s.replace(/^https?:\/\//i, '').split('/')[0] || 'Xtream';
+    toast('TV Xtream listesini yüklüyor…');
+    var r = await run(this, 'source.add', { name: name, url: s + '/get.php?' + q + '&type=m3u_plus&output=' + out, epgUrl: s + '/xmltv.php?' + q });
+    if (r) { $('xName').value = ''; $('xServer').value = ''; $('xUser').value = ''; $('xPass').value = ''; }
   };
   $('cBtn').onclick = async function () {
     var args = { name: $('cName').value.trim(), url: $('cUrl').value.trim(), group: $('cGroup').value.trim(), logo: $('cLogo').value.trim() };
@@ -471,7 +687,7 @@
       (cfg.favorites || []).length + ' favori, ' + (cfg.hidden || []).length + ' gizli kanal. Bu TV\'ye eklensin mi?';
     if (!confirm(msg)) { $('sMsg').textContent = 'İptal edildi.'; return; }
     $('sMsg').textContent = 'TV listeleri yüklüyor; büyük listelerde birkaç dakika sürebilir…';
-    var r = await run(button, 'config.import', { config: cfg });
+    var r = await run(button, 'config.import', { config: cfg, overwriteFiles: $('sOverwrite').checked });
     $('sMsg').textContent = r ? r.message : 'Eşitleme yapılamadı.';
   }
   $('exportBtn').onclick = async function () {
@@ -529,7 +745,7 @@
     if (!token) { show('pair'); return; }
     await load();
   }
-  setInterval(function () { if (token && state && !document.hidden && $('sheet').style.display !== 'block') api.state().then(function (r) { state = r.state; render(); }).catch(function () {}); }, 15000);
+  setInterval(function () { if (token && state && !sortMode && !probing && !document.hidden && $('sheet').style.display !== 'block') api.state().then(function (r) { state = r.state; render(); }).catch(function () {}); }, 15000);
   start();
 }());
 </script>

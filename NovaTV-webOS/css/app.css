@@ -101,6 +101,8 @@ img { border: 0; }
     background: rgba(255, 255, 255, 0.2); color: #F3F5F9; font-size: 16px; line-height: 22px; vertical-align: middle;
 }
 .badge-accent { background: #2F80ED; }
+.badge-warn { background: #B8790F; color: #FFFFFF; }
+.channels.recent .sec-header .btn.view-btn { right: 222px; }
 
 /* ------------------------------------------------------------------ buttons & inputs */
 
@@ -243,6 +245,34 @@ img { border: 0; }
 .row.focused .grp-count { color: #FFFFFF; }
 .cat-channels .ch-text { right: 70px; }
 .cat-channels .ch-src { display: none !important; }
+.cat-empty { left: 358px; width: 500px; }
+
+/* card grid view (WebKit 537 safe, absolute positioned inside .vlist) */
+.vlist > .row.grid-card { right: auto; height: 156px; padding: 8px; background: #171B24; border: 2px solid transparent; }
+.channels.all .vlist > .row.grid-card { height: 144px; }
+.vlist > .row.grid-card.activated { background: #1C2A45; border-color: #6AA8FF; }
+.vlist > .row.grid-card.focused { background: #2F80ED; border-color: #FFFFFF; }
+.grid-media { position: relative; width: 100%; height: 92px; border-radius: 8px; overflow: hidden; background: #E6EAF0; }
+.channels.all .grid-media { height: 82px; }
+.grid-plate { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
+.poster-img {
+    position: absolute; left: 50%; top: 50%;
+    min-width: 100%; min-height: 100%; width: 100%; height: auto;
+    -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%);
+}
+.grid-logo-img { max-width: 78%; max-height: 76%; }
+.grid-initials { width: 42px; height: 42px; margin: -21px 0 0 -21px; border-radius: 21px; line-height: 42px; font-size: 17px; }
+.grid-num {
+    position: absolute; left: 6px; top: 6px; padding: 1px 7px; border-radius: 6px;
+    background: rgba(10, 12, 17, 0.8); color: #F3F5F9; font-size: 14px; font-weight: 600; line-height: 18px;
+}
+.grid-icons { position: absolute; right: 6px; top: 5px; white-space: nowrap; }
+.grid-icons .ch-icon { width: 18px; height: 18px; margin-left: 4px; }
+.grid-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(10, 12, 17, 0.55); }
+.grid-prog-fill { height: 100%; width: 0; background: #2F80ED; }
+.grid-name { margin-top: 6px; font-size: 18px; font-weight: 600; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid-sub { font-size: 14px; line-height: 18px; color: #A6AEBD; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.focused .grid-sub { color: rgba(255, 255, 255, 0.9); }
 
 /* ------------------------------------------------------------------ sources */
 
@@ -297,7 +327,11 @@ img { border: 0; }
 }
 .ib-number { position: absolute; left: 64px; bottom: 74px; width: 90px; font-size: 53px; font-weight: 600; color: #6AA8FF; }
 .ib-logo { position: absolute; left: 165px; bottom: 54px; width: 176px; height: 109px; }
-.ib-main { position: absolute; left: 373px; right: 230px; bottom: 36px; }
+.ib-main { position: absolute; left: 373px; right: 270px; bottom: 36px; }
+.ib-poster {
+    position: absolute; right: 64px; bottom: 36px; width: 176px; height: 100px;
+    border-radius: 10px; background: #171B24; border: 1px solid #262C38;
+}
 .ib-row { white-space: nowrap; overflow: hidden; }
 .ib-name { display: inline-block; max-width: 520px; font-size: 40px; font-weight: 600; line-height: 50px; vertical-align: middle; }
 .ib-fav { width: 29px; height: 29px; margin-left: 13px; vertical-align: middle; }
@@ -327,16 +361,16 @@ img { border: 0; }
 .panel .hint { position: static; width: auto; margin-top: 10px; }
 
 .qmenu {
-    position: absolute; right: 0; top: 0; width: 453px; height: 720px;
-    padding: 36px 64px 36px 27px;
-    background: rgba(10, 12, 17, 0.92);
+    position: absolute; right: 0; top: 0; width: 468px; height: 720px;
+    padding: 24px 44px 24px 24px;
+    background: rgba(10, 12, 17, 0.94);
     border-left: 1px solid #262C38;
 }
-.qmenu-title { font-size: 17px; color: #6AA8FF; letter-spacing: 1px; }
-.qmenu-channel { font-size: 29px; font-weight: 600; margin: 5px 0 19px 0; }
-.menu-row { position: relative; height: 66px; margin-bottom: 6px; }
-.menu-row .row-title { left: 69px; right: 12px; top: 0; line-height: 66px; }
-.menu-row .row-icon { top: 17px; }
+.qmenu-title { font-size: 16px; color: #6AA8FF; letter-spacing: 1px; }
+.qmenu-channel { font-size: 26px; font-weight: 600; margin: 3px 0 12px 0; }
+.menu-row { position: relative; height: 48px; margin-bottom: 4px; }
+.menu-row .row-title { left: 58px; right: 12px; top: 0; line-height: 48px; font-size: 21px; }
+.menu-row .row-icon { left: 14px; top: 10px; width: 28px; height: 28px; }
 
 .number-entry {
     position: absolute; right: 147px; top: 36px; min-width: 160px;

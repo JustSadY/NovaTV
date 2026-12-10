@@ -33,7 +33,7 @@ object AppGraph {
     val userLists by lazy { UserListsStore(context) }
     val channels by lazy { ChannelRepository(context, sourceStore, userLists, settings, http) }
     val epg by lazy { EpgRepository(context, http, settings, channels) }
-    val link by lazy { LinkHost(context, appScope, settings, channels) }
+    val link by lazy { LinkHost(context, appScope, settings, channels, http) }
     val updater by lazy { Updater(context, http, settings) }
 
     private val started = AtomicBoolean(false)

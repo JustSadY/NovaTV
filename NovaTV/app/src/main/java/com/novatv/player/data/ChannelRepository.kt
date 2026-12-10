@@ -49,11 +49,21 @@ class ChannelRepository(
     private val baseChannels = HashMap<Long, List<Channel>>()
     private var order: List<String> = emptyList()
 
-    // Channel edits, guarded by [mutex]; read-only copies are exposed for export.
+    // Channel / category edits, guarded by [mutex]; read-only copies are exposed for export.
     @Volatile
     private var hidden: Set<String> = emptySet()
     @Volatile
     private var renamed: Map<String, String> = emptyMap()
+    @Volatile
+    private var hiddenGroups: Set<String> = emptySet()
+    @Volatile
+    private var groupOrder: List<String> = emptyList()
+    @Volatile
+    private var lockedGroups: Set<String> = emptySet()
+    @Volatile
+    private var lockedChannels: Set<String> = emptySet()
+    @Volatile
+    private var channelAspects: Map<String, Int> = emptyMap()
 
     private val _snapshot = MutableStateFlow(ChannelSnapshot.EMPTY)
     val snapshot: StateFlow<ChannelSnapshot> = _snapshot
@@ -86,6 +96,11 @@ class ChannelRepository(
             userLists.loadEdits().let {
                 hidden = it.hidden
                 renamed = it.renamed
+                hiddenGroups = it.hiddenGroups
+                groupOrder = it.groupOrder
+                lockedGroups = it.lockedGroups
+                lockedChannels = it.lockedChannels
+                channelAspects = it.channelAspects
             }
             sources = sourceStore.load()
             if (sources.isEmpty() && !settings.defaultSourceSeeded) {
@@ -280,7 +295,9 @@ class ChannelRepository(
             persistLists()
             hidden = hidden.filterNot { it.startsWith(prefix) }.toSet()
             renamed = renamed.filterKeys { !it.startsWith(prefix) }
-            userLists.saveEdits(hidden, renamed)
+            lockedChannels = lockedChannels.filterNot { it.startsWith(prefix) }.toSet()
+            channelAspects = channelAspects.filterKeys { !it.startsWith(prefix) }
+            persistEditsLocked()
             publishLocked()
         }
     }
@@ -387,7 +404,106 @@ class ChannelRepository(
 
     fun renamedChannels(): Map<String, String> = renamed
 
+    fun hiddenGroups(): Set<String> = hiddenGroups
+
+    fun groupOrder(): List<String> = groupOrder
+
+    fun lockedGroups(): Set<String> = lockedGroups
+
+    fun lockedChannels(): Set<String> = lockedChannels
+
+    fun isGroupLocked(group: String): Boolean = group in lockedGroups
+
+    fun isChannelLocked(ch: Channel): Boolean =
+        settings.parentalPin.isNotEmpty() && (ch.key in lockedChannels || ch.group in lockedGroups)
+
+    fun isKeyExplicitlyLocked(key: String): Boolean = key in lockedChannels
+
+    fun channelAspect(key: String): Int? = channelAspects[key]
+
     fun orderKeys(): List<String> = order
+
+    suspend fun setGroupHidden(group: String, hide: Boolean) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            hiddenGroups = if (hide) hiddenGroups + group else hiddenGroups - group
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun hideGroups(groups: Collection<String>) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            hiddenGroups = hiddenGroups + groups
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun restoreAllHiddenGroups() = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            hiddenGroups = emptySet()
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun moveGroup(group: String, delta: Int) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val current = _snapshot.value.groups.map { it.name }.toMutableList()
+            val i = current.indexOf(group)
+            val j = i + delta
+            if (i >= 0 && j in current.indices) {
+                current.add(j, current.removeAt(i))
+                groupOrder = current
+                persistEditsLocked()
+                publishLocked()
+            }
+        }
+    }
+
+    suspend fun saveGroupOrder(names: List<String>) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            groupOrder = names.distinct()
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun setGroupLocked(group: String, locked: Boolean) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            lockedGroups = if (locked) lockedGroups + group else lockedGroups - group
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun setChannelLocked(key: String, locked: Boolean) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            lockedChannels = if (locked) lockedChannels + key else lockedChannels - key
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun addLocks(groups: Collection<String>, keys: Collection<String>) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            lockedGroups = lockedGroups + groups
+            lockedChannels = lockedChannels + keys
+            persistEditsLocked()
+            publishLocked()
+        }
+    }
+
+    suspend fun setChannelAspect(key: String, mode: Int?) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            channelAspects = if (mode == null) channelAspects - key else channelAspects + (key to mode.coerceIn(0, 2))
+            persistEditsLocked()
+        }
+    }
+
+    suspend fun rebuildNow() = mutex.withLock {
+        withContext(Dispatchers.IO) { publishLocked() }
+    }
 
     /**
      * Removes a channel from the list: a channel from "Kendi kanallarım" is deleted, a playlist
@@ -406,7 +522,7 @@ class ChannelRepository(
                 Result.success(true)
             } else {
                 hidden = hidden + key
-                userLists.saveEdits(hidden, renamed)
+                persistEditsLocked()
                 publishLocked()
                 Result.success(false)
             }
@@ -416,7 +532,7 @@ class ChannelRepository(
     suspend fun hideChannels(keys: Collection<String>) = mutex.withLock {
         withContext(Dispatchers.IO) {
             hidden = hidden + keys
-            userLists.saveEdits(hidden, renamed)
+            persistEditsLocked()
             publishLocked()
         }
     }
@@ -424,7 +540,7 @@ class ChannelRepository(
     suspend fun restoreChannel(key: String) = mutex.withLock {
         withContext(Dispatchers.IO) {
             hidden = hidden - key
-            userLists.saveEdits(hidden, renamed)
+            persistEditsLocked()
             publishLocked()
         }
     }
@@ -432,7 +548,7 @@ class ChannelRepository(
     suspend fun restoreAllHidden() = mutex.withLock {
         withContext(Dispatchers.IO) {
             hidden = emptySet()
-            userLists.saveEdits(hidden, renamed)
+            persistEditsLocked()
             publishLocked()
         }
     }
@@ -447,7 +563,7 @@ class ChannelRepository(
                 if (name.isEmpty()) m.remove(key) else m[key] = name
             }
             renamed = m
-            userLists.saveEdits(hidden, renamed)
+            persistEditsLocked()
             publishLocked()
         }
     }
@@ -526,16 +642,24 @@ class ChannelRepository(
         publishLocked()
     }
 
+    private fun persistEditsLocked() {
+        userLists.saveEdits(
+            UserListsStore.Edits(hidden, renamed, hiddenGroups, groupOrder, lockedGroups, lockedChannels, channelAspects)
+        )
+    }
+
     /** Must hold [mutex]. Drops a deleted channel from every list. */
     private fun forgetKeyLocked(key: String) {
         _favorites.update { it - key }
         _recents.update { it - key }
         _broken.update { it - key }
         persistLists()
-        if (key in hidden || key in renamed) {
+        if (key in hidden || key in renamed || key in lockedChannels || key in channelAspects) {
             hidden = hidden - key
             renamed = renamed - key
-            userLists.saveEdits(hidden, renamed)
+            lockedChannels = lockedChannels - key
+            channelAspects = channelAspects - key
+            persistEditsLocked()
         }
         if (key in order) {
             order = order - key
@@ -552,7 +676,9 @@ class ChannelRepository(
         persistLists()
         renamed[old]?.let { renamed = renamed - old + (new to it) }
         if (old in hidden) hidden = hidden - old + new
-        userLists.saveEdits(hidden, renamed)
+        if (old in lockedChannels) lockedChannels = lockedChannels - old + new
+        channelAspects[old]?.let { channelAspects = channelAspects - old + (new to it) }
+        persistEditsLocked()
         if (old in order) {
             order = order.swap()
             userLists.saveOrder(order)
@@ -610,12 +736,18 @@ class ChannelRepository(
 
         val combined = ArrayList<Channel>()
         val hiddenChannels = ArrayList<Channel>()
+        val activeHiddenGroups = LinkedHashSet<String>()
         for (s in enabled) {
             val list = baseChannels[s.id] ?: continue
             for (c in list) {
                 // A renamed channel keeps its playlist name as tvg-name so the guide still matches.
                 val shown = renamed[c.key]?.let { n -> c.copy(name = n, searchKey = TextNorm.search(n), tvgName = c.tvgName ?: c.name) } ?: c
-                if (c.key in hidden) hiddenChannels.add(shown.copy(sourceName = s.name)) else combined.add(shown)
+                val withSrc = shown.copy(sourceName = s.name)
+                when {
+                    c.key in hidden -> hiddenChannels.add(withSrc)
+                    c.group in hiddenGroups -> activeHiddenGroups.add(c.group)
+                    else -> combined.add(withSrc)
+                }
             }
         }
 
@@ -627,26 +759,41 @@ class ChannelRepository(
             combined.sortedWith(compareBy { idx[it.key] ?: Int.MAX_VALUE })
         }
 
+        val alternates = HashMap<String, ArrayList<Channel>>()
         val multi = HashSet<String>()
-        if (enabled.size > 1) {
-            val firstSource = HashMap<String, Long>(sorted.size * 2)
-            for (c in sorted) {
-                val prev = firstSource.put(c.searchKey, c.sourceId)
-                if (prev != null && prev != c.sourceId) multi.add(c.searchKey)
-            }
+        val firstSource = HashMap<String, Long>(sorted.size * 2)
+        for (c in sorted) {
+            alternates.getOrPut(c.searchKey) { ArrayList(2) }.add(c)
+            val prev = firstSource.put(c.searchKey, c.sourceId)
+            if (prev != null && prev != c.sourceId) multi.add(c.searchKey)
         }
 
-        val numbered = ArrayList<Channel>(sorted.size)
-        sorted.forEachIndexed { i, c ->
-            numbered.add(
-                c.copy(
-                    number = i + 1,
-                    sourceName = names[c.sourceId] ?: c.sourceName,
-                    inMultipleSources = c.searchKey in multi,
-                )
-            )
+        val visible = if (settings.dedupeChannels) {
+            val seenSearch = HashSet<String>(sorted.size * 2)
+            sorted.filter { seenSearch.add(it.searchKey) }
+        } else {
+            sorted
         }
-        _snapshot.value = ChannelSnapshot(numbered, sources, loaded = true, hidden = hiddenChannels)
+
+        val numbered = ArrayList<Channel>(visible.size)
+        val groupCounts = LinkedHashMap<String, Int>()
+        visible.forEachIndexed { i, c ->
+            val item = c.copy(
+                number = i + 1,
+                sourceName = names[c.sourceId] ?: c.sourceName,
+                inMultipleSources = c.searchKey in multi,
+            )
+            numbered.add(item)
+            groupCounts[item.group] = (groupCounts[item.group] ?: 0) + 1
+        }
+        val orderedGroups = if (groupOrder.isEmpty()) {
+            groupCounts.map { (name, count) -> GroupInfo(name, count) }
+        } else {
+            val gIdx = HashMap<String, Int>(groupOrder.size * 2)
+            groupOrder.forEachIndexed { i, g -> gIdx[g] = i }
+            groupCounts.entries.sortedWith(compareBy { gIdx[it.key] ?: Int.MAX_VALUE }).map { GroupInfo(it.key, it.value) }
+        }
+        _snapshot.value = ChannelSnapshot(numbered, sources, loaded = true, hidden = hiddenChannels, orderedGroups = orderedGroups, hiddenGroups = activeHiddenGroups, alternatesBySearch = alternates)
     }
 
     companion object {

@@ -22,8 +22,8 @@ android {
         applicationId = "com.novatv.player"
         minSdk = 21
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.1.3"
+        versionCode = 7
+        versionName = "1.2.0"
         // Official release repository checked by Settings → Güncellemeler (forks: change this line).
         buildConfigField("String", "UPDATE_REPO", "\"JustSadY/NovaTV\"")
         vectorDrawables.useSupportLibrary = false

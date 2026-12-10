@@ -64,6 +64,14 @@
                 android:text="@string/source_type_file" />
 
             <TextView
+                android:id="@+id/se_type_xtream"
+                style="@style/NovaButton"
+                android:layout_width="wrap_content"
+                android:layout_marginStart="12dp"
+                android:drawableStart="@drawable/ic_source"
+                android:text="@string/source_type_xtream" />
+
+            <TextView
                 android:id="@+id/se_type_phone"
                 style="@style/NovaButton"
                 android:layout_width="wrap_content"
@@ -130,6 +138,54 @@
                     android:singleLine="true"
                     android:text="@string/source_file_none" />
             </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/se_xtream_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/xtream_server" />
+
+            <EditText
+                android:id="@+id/se_xt_server"
+                style="@style/NovaInput"
+                android:layout_width="match_parent"
+                android:hint="@string/xtream_server_hint"
+                android:importantForAutofill="no"
+                android:inputType="textUri" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/xtream_user" />
+
+            <EditText
+                android:id="@+id/se_xt_user"
+                style="@style/NovaInput"
+                android:layout_width="match_parent"
+                android:importantForAutofill="no"
+                android:inputType="text" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/xtream_pass" />
+
+            <EditText
+                android:id="@+id/se_xt_pass"
+                style="@style/NovaInput"
+                android:layout_width="match_parent"
+                android:importantForAutofill="no"
+                android:inputType="textPassword" />
         </LinearLayout>
 
         <TextView

@@ -145,5 +145,21 @@
         return { entries: entries, epgUrl: epgUrl, isHlsStream: hlsTags > 0 && !hasMeta, skipped: skipped };
     }
 
-    NV.m3u = { parse: parse, isSupported: isSupported };
+    function xtreamUrls(rawServer, rawUser, rawPass, output) {
+        var s = String(rawServer || '').replace(/^\s+|\s+$/g, '').replace(/\/+$/, '');
+        var u = String(rawUser || '').replace(/^\s+|\s+$/g, '');
+        var p = String(rawPass || '').replace(/^\s+|\s+$/g, '');
+        var out = output || 'm3u8', q, host;
+        if (!s || !u || !p) return null;
+        if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+        q = 'username=' + encodeURIComponent(u) + '&password=' + encodeURIComponent(p);
+        host = s.replace(/^https?:\/\//i, '').split('/')[0] || 'Xtream';
+        return {
+            playlistUrl: s + '/get.php?' + q + '&type=m3u_plus&output=' + encodeURIComponent(out),
+            epgUrl: s + '/xmltv.php?' + q,
+            defaultName: host
+        };
+    }
+
+    NV.m3u = { parse: parse, isSupported: isSupported, xtreamUrls: xtreamUrls };
 }(NV));

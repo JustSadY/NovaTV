@@ -137,6 +137,10 @@ class LinkServer(
                     if (!pinOk(s, query["key"])) return
                     respondJson(s, 200, JSONObject().put("sources", manage.exportSharedSources()))
                 }
+                method == "GET" && path == "/api/sync" -> {
+                    if (!pinOk(s, query["key"])) return
+                    respondJson(s, 200, JSONObject().put("ok", true).put("config", manage.exportConfig()))
+                }
                 else -> respondJson(s, 404, error("Bulunamadı."))
             }
         }

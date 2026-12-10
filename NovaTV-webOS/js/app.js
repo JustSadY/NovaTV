@@ -45,6 +45,7 @@
         step('Saat', function () { tickClock(); setInterval(tickClock, 20000); });
         step('Uzaktan yönetim', function () {
             NV.events.on('manage', function (text) { NV.ui.osd(text, 4000); });
+            NV.events.on('remote', function (cmd) { NV.playerUi.handleRemote(cmd); });
             NV.events.on('settings', function (key) { if (key === 'proxyUrl' || key === 'manageEnabled') NV.manageRelay.update(); });
             NV.manageRelay.update();
         });

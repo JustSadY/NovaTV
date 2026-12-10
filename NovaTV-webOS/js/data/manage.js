@@ -74,7 +74,7 @@
         deviceName: function () { return NV.settings.get('deviceName') || 'LG webOS TV'; },
 
         state: function () {
-            var snap = NV.channels.snapshot(), sources = [], channels = [], hidden = [], favs = {}, renamed = NV.channels.renamedChannels(), i, s, c, o, src;
+            var snap = NV.channels.snapshot(), sources = [], channels = [], hidden = [], groups = [], favs = {}, renamed = NV.channels.renamedChannels(), i, s, c, o, src, g;
             var list = NV.channels.sources(), fl = NV.channels.favorites();
             for (i = 0; i < fl.length; i++) favs[fl[i]] = true;
             for (i = 0; i < list.length; i++) {
@@ -88,14 +88,21 @@
                 c = snap.channels[i];
                 o = { key: c.key, number: c.number, name: c.name, group: c.group, sourceId: String(c.sourceId), sourceName: c.sourceName, favorite: !!favs[c.key] };
                 if (renamed.hasOwnProperty(c.key)) o.renamed = true;
+                if (NV.channels.isBroken(c.key)) o.broken = true;
+                if (NV.channels.isKeyExplicitlyLocked(c.key)) o.locked = true;
                 src = findSource(c.sourceId);
                 if (src && src.custom) { o.custom = true; o.url = c.url; o.logo = c.logo || ''; }
                 channels.push(o);
             }
             for (i = 0; i < snap.hidden.length; i++) hidden.push(snap.hidden[i]);
+            for (i = 0; i < snap.groups.length; i++) {
+                g = snap.groups[i];
+                groups.push({ name: g, count: snap.byGroup[g].length, locked: NV.channels.isGroupLocked(g) });
+            }
             return {
                 device: { name: this.deviceName(), platform: 'webos', version: NV.VERSION },
-                sources: sources, channels: channels, hidden: hidden
+                sources: sources, channels: channels, hidden: hidden,
+                groups: groups, hiddenGroups: NV.channels.hiddenGroups()
             };
         },
 
@@ -107,11 +114,27 @@
                 switch (op) {
                 case 'source.add':
                     if (a.m3u) {
+                        var targetRef, existingFile = null, srcsAll = NV.channels.sources(), si, draftFile;
                         r = String(a.m3u);
                         if (r.indexOf('#EXT') < 0 && r.indexOf('://') < 0) { cb(fail('Dosya bir M3U listesine benzemiyor.')); return; }
                         n = (trim(a.name) || 'M3U Listesi').substring(0, 120);
-                        NV.channels.importSource({ name: n, url: '', file: true, fileName: (trim(a.fileName) || (n + '.m3u')).substring(0, 160), m3uText: r, epgUrl: isHttp(a.epgUrl) ? trim(a.epgUrl) : '', enabled: true }, function (err, count) {
-                            cb(err ? fail(err.message) : ok('Kaynak eklendi: ' + n + ' (' + count + ' kanal)', { count: count }));
+                        if (a.overwrite) {
+                            targetRef = 'f:' + NV.identity(n);
+                            for (si = 0; si < srcsAll.length; si++) {
+                                if (srcsAll[si].file && sourceRef(srcsAll[si]) === targetRef) { existingFile = srcsAll[si]; break; }
+                            }
+                        }
+                        draftFile = {
+                            name: n, url: '', file: true,
+                            fileName: (trim(a.fileName) || (n + '.m3u')).substring(0, 160),
+                            m3uText: r,
+                            epgUrl: isHttp(a.epgUrl) ? trim(a.epgUrl) : (existingFile ? (existingFile.epgUrl || '') : ''),
+                            enabled: true
+                        };
+                        if (existingFile) draftFile.id = existingFile.id;
+                        NV.channels.importSource(draftFile, function (err, count) {
+                            var verb = existingFile ? 'Kaynak güncellendi: ' : 'Kaynak eklendi: ';
+                            cb(err ? fail(err.message) : ok(verb + n + ' (' + count + ' kanal)', { count: count }));
                         });
                         return;
                     }
@@ -196,15 +219,59 @@
                     NV.channels.moveToNumber(key, n);
                     cb(ok(channelName(key) + ' → ' + n + '. kanal'));
                     return;
+                case 'channel.hideMany':
+                    r = Array.isArray(a.keys) ? a.keys.filter(function (k) { return typeof k === 'string' && k.length > 0; }) : [];
+                    if (r.length) NV.channels.hideChannels(r);
+                    cb(ok(r.length + ' kanal gizlendi'));
+                    return;
+                case 'channel.probe':
+                    probeChannels(a.keys, cb);
+                    return;
+                case 'group.hide':
+                    n = String(a.group === undefined || a.group === null ? '' : a.group);
+                    NV.channels.setGroupHidden(n, a.hidden !== false);
+                    cb(ok((n || 'Diğer') + (a.hidden !== false ? ' kategorisi gizlendi' : ' kategorisi geri getirildi')));
+                    return;
+                case 'group.move':
+                    n = String(a.group === undefined || a.group === null ? '' : a.group);
+                    NV.channels.moveGroup(n, a.delta < 0 ? -1 : 1);
+                    cb(ok('Kategori sırası güncellendi'));
+                    return;
+                case 'order.set':
+                    r = Array.isArray(a.keys) ? a.keys.filter(function (k) { return typeof k === 'string' && k.length > 0; }) : [];
+                    NV.channels.saveOrder(r);
+                    cb(ok('Kanal sırası kaydedildi'));
+                    return;
                 case 'order.reset':
                     NV.channels.resetOrder();
                     cb(ok('Kanal sırası sıfırlandı'));
+                    return;
+                case 'remote.play':
+                    key = String(a.key || '');
+                    r = NV.channels.snapshot().byKey(key);
+                    if (!r) { cb(fail('Kanal bulunamadı.')); return; }
+                    NV.events.emit('remote', { type: 'play', key: key });
+                    cb(ok('Açılıyor: ' + r.name));
+                    return;
+                case 'remote.step':
+                    n = a.delta < 0 ? -1 : 1;
+                    NV.events.emit('remote', { type: 'step', delta: n });
+                    cb(ok(n > 0 ? 'Sonraki kanal' : 'Önceki kanal'));
+                    return;
+                case 'remote.pause':
+                    NV.events.emit('remote', { type: 'pause' });
+                    cb(ok('Oynat / duraklat'));
+                    return;
+                case 'remote.seek':
+                    n = parseInt(a.deltaSec, 10) || 0;
+                    NV.events.emit('remote', n === 0 ? { type: 'live' } : { type: 'seek', deltaSec: n });
+                    cb(ok(n === 0 ? 'Canlı yayına dönülüyor' : (n > 0 ? '+' : '') + n + ' sn'));
                     return;
                 case 'config.export':
                     cb({ ok: true, config: self.exportConfig() });
                     return;
                 case 'config.import':
-                    self.importConfig(a.config, cb);
+                    self.importConfig(a.config, cb, { overwriteFiles: !!a.overwriteFiles });
                     return;
                 default:
                     cb(fail('Bilinmeyen işlem: ' + op));
@@ -242,21 +309,22 @@
             }
             return {
                 format: FORMAT, version: 1, device: this.deviceName(), sources: sources, custom: custom,
-                favorites: refs(NV.channels.favorites()), hidden: refs(NV.channels.hiddenKeys()), renamed: renamed, order: refs(NV.channels.orderKeys())
+                favorites: refs(NV.channels.favorites()), hidden: refs(NV.channels.hiddenKeys()), renamed: renamed, order: refs(NV.channels.orderKeys()),
+                hiddenGroups: NV.channels.hiddenGroups(), groupOrder: NV.channels.groupOrder(),
+                lockedGroups: NV.channels.lockedGroups(), lockedChannels: refs(NV.channels.lockedChannels())
             };
         },
 
         /**
-         * Adds another TV's lists to this one (nothing here is deleted). Sources are downloaded
-         * one after another; favorites, hidden channels and names are merged; the order is taken
-         * over only when this TV has no custom order.
+         * Adds another TV's lists to this one. Nothing here is deleted unless opts.overwriteFiles
+         * is true (matching local file sources are updated in place keeping their source id).
          */
-        importConfig: function (c, cb) {
-            var srcs, added = 0, failed = [];
+        importConfig: function (c, cb, opts) {
+            var srcs, added = 0, failed = [], overwriteFiles = !!(opts && opts.overwriteFiles);
             if (!c || c.format !== FORMAT) { cb(fail('Bu bir NovaTV listesi değil.')); return; }
             srcs = c.sources || [];
             (function next(i) {
-                var o, url;
+                var o, url, existingFile = null, allSrcs, si, draftFile;
                 if (i >= srcs.length) { finish(); return; }
                 o = srcs[i];
                 if (o.ref === 'b') {
@@ -266,12 +334,21 @@
                 }
                 if (NV.startsWith(String(o.ref || ''), 'f:')) {
                     var m3u = String(o.m3u || ''), fname = (trim(o.name) || 'Eşitlenen liste').substring(0, 120);
-                    if ((m3u.indexOf('#EXT') < 0 && m3u.indexOf('://') < 0) ||
-                        NV.channels.sources().some(function (x) { return x.file && sourceRef(x) === o.ref; })) {
-                        next(i + 1);
-                        return;
+                    if (m3u.indexOf('#EXT') < 0 && m3u.indexOf('://') < 0) { next(i + 1); return; }
+                    allSrcs = NV.channels.sources();
+                    for (si = 0; si < allSrcs.length; si++) {
+                        if (allSrcs[si].file && sourceRef(allSrcs[si]) === o.ref) { existingFile = allSrcs[si]; break; }
                     }
-                    NV.channels.importSource({ name: fname, url: '', file: true, fileName: (trim(o.fileName) || (fname + '.m3u')).substring(0, 160), m3uText: m3u, epgUrl: isHttp(o.epgUrl) ? trim(o.epgUrl) : '', enabled: true }, function (err) {
+                    if (existingFile && !overwriteFiles) { next(i + 1); return; }
+                    draftFile = {
+                        name: fname, url: '', file: true,
+                        fileName: (trim(o.fileName) || (fname + '.m3u')).substring(0, 160),
+                        m3uText: m3u,
+                        epgUrl: isHttp(o.epgUrl) ? trim(o.epgUrl) : (existingFile ? (existingFile.epgUrl || '') : ''),
+                        enabled: true
+                    };
+                    if (existingFile) draftFile.id = existingFile.id;
+                    NV.channels.importSource(draftFile, function (err) {
                         if (err) failed.push(fname + ': ' + err.message); else added++;
                         next(i + 1);
                     });
@@ -295,6 +372,7 @@
                 }(0));
 
                 function afterCustom() {
+                    var newHiddenGroups = [], curHg = NV.channels.hiddenGroups(), newLockedGroups = [], newLockedKeys = [], g;
                     maps = refMaps();
                     for (i = 0; c.favorites && i < c.favorites.length; i++) {
                         k = toKey(c.favorites[i], maps.byRef);
@@ -313,10 +391,25 @@
                     for (i = 0; c.order && i < c.order.length; i++) { k = toKey(c.order[i], maps.byRef); if (k) order.push(k); }
                     orderTaken = order.length > 0 && !NV.channels.orderKeys().length;
                     if (orderTaken) NV.channels.saveOrder(order);
+                    for (i = 0; c.hiddenGroups && i < c.hiddenGroups.length; i++) {
+                        g = String(c.hiddenGroups[i] === undefined || c.hiddenGroups[i] === null ? '' : c.hiddenGroups[i]);
+                        if (curHg.indexOf(g) < 0 && newHiddenGroups.indexOf(g) < 0) newHiddenGroups.push(g);
+                    }
+                    if (newHiddenGroups.length) NV.channels.hideGroups(newHiddenGroups);
+                    if (c.groupOrder && c.groupOrder.length && !NV.channels.groupOrder().length) {
+                        NV.channels.saveGroupOrder(c.groupOrder);
+                    }
+                    if (c.lockedGroups && c.lockedGroups.length) newLockedGroups = c.lockedGroups.slice();
+                    for (i = 0; c.lockedChannels && i < c.lockedChannels.length; i++) {
+                        k = toKey(c.lockedChannels[i], maps.byRef);
+                        if (k) newLockedKeys.push(k);
+                    }
+                    if (newLockedGroups.length || newLockedKeys.length) NV.channels.addLocks(newLockedGroups, newLockedKeys);
                     parts = [added + ' kaynak'];
                     if (customAdded) parts.push(customAdded + ' kanal');
                     if (favs.length) parts.push(favs.length + ' favori');
                     if (hide.length) parts.push(hide.length + ' gizleme');
+                    if (newHiddenGroups.length) parts.push(newHiddenGroups.length + ' gizli kategori');
                     if (nNames) parts.push(nNames + ' kanal adı');
                     if (orderTaken) parts.push('kanal sırası');
                     cb(ok('Eşitlendi: ' + parts.join(', ') + ' alındı' + (failed.length ? '. Eklenemeyen: ' + failed.join('; ') : ''), { failed: failed }));
@@ -324,6 +417,43 @@
             }
         }
     };
+
+    function probeChannels(rawKeys, cb) {
+        var snap = NV.channels.snapshot(), queue = [], results = {}, active = 0, i;
+        for (i = 0; Array.isArray(rawKeys) && i < rawKeys.length && queue.length < 24; i++) {
+            if (typeof rawKeys[i] === 'string' && rawKeys[i]) queue.push(rawKeys[i]);
+        }
+        function pump() {
+            var key, ch, target;
+            if (!queue.length && !active) { cb({ ok: true, results: results }); return; }
+            while (active < 4 && queue.length) {
+                key = queue.shift();
+                ch = snap.byKey(key);
+                if (!ch) { results[key] = 'skip'; continue; }
+                if (!isHttp(ch.url)) { results[key] = 'unknown'; continue; }
+                target = NV.http.useProxyFor(findSource(ch.sourceId)) ? NV.http.viaProxy(ch.url, 'fetch') : ch.url;
+                active++;
+                (function (k, u) {
+                    NV.http.probe(u, function (status) {
+                        active--;
+                        if (status >= 200 && status < 400) {
+                            NV.channels.clearBroken(k);
+                            results[k] = 'ok';
+                        } else if (status >= 400) {
+                            NV.channels.markBroken(k);
+                            results[k] = 'fail';
+                        } else {
+                            // status === 0 may simply be CORS on a direct webOS probe; avoid false positives.
+                            results[k] = 'unknown';
+                        }
+                        pump();
+                    });
+                }(key, target));
+            }
+            if (!queue.length && !active) cb({ ok: true, results: results });
+        }
+        pump();
+    }
 
     // ---------------------------------------------------------------- proxy relay (TV side)
 

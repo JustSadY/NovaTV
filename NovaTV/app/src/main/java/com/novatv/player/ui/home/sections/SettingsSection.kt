@@ -20,6 +20,7 @@ import com.novatv.player.core.TimeFmt
 import com.novatv.player.epg.EpgRepository
 import com.novatv.player.ui.common.FocusUtils
 import com.novatv.player.ui.common.LogoLoader
+import com.novatv.player.ui.common.ParentalLock
 import com.novatv.player.ui.common.TvDialog
 import com.novatv.player.ui.home.MainActivity
 import com.novatv.player.ui.home.UpdateFlow
@@ -106,6 +107,14 @@ class SettingsSection(host: MainActivity) : Section(host, R.layout.section_setti
         items.add(Item.Row(string(R.string.set_buffer), buffers[settings.bufferProfile.coerceIn(0, 2)]) {
             choose(R.string.set_buffer, buffers, settings.bufferProfile) { settings.bufferProfile = it }
         })
+        items.add(Item.Row(string(R.string.set_view_mode), string(if (settings.gridView) R.string.view_grid_label else R.string.view_list_label), string(R.string.set_view_mode_summary)) {
+            settings.gridView = !settings.gridView
+            rebuild()
+        })
+        items.add(Item.Row(string(R.string.set_skip_broken), onOff(settings.skipBroken), string(R.string.set_skip_broken_summary)) {
+            settings.skipBroken = !settings.skipBroken
+            rebuild()
+        })
         items.add(Item.Row(string(R.string.set_ua), uaLabel()) { chooseUserAgent() })
 
         items.add(Item.Header(string(R.string.set_section_data)))
@@ -130,11 +139,23 @@ class SettingsSection(host: MainActivity) : Section(host, R.layout.section_setti
                 }
             }
         })
+        items.add(Item.Row(string(R.string.set_dedupe), onOff(settings.dedupeChannels), string(R.string.set_dedupe_summary)) {
+            settings.dedupeChannels = !settings.dedupeChannels
+            host.lifecycleScope.launch { repo.rebuildNow() }
+            rebuild()
+        })
         items.add(Item.Row(string(R.string.set_epg_url), settings.epgUrl.ifBlank { "—" }, string(R.string.set_epg_url_hint)) {
             TvDialog.input(host, string(R.string.set_epg_url), settings.epgUrl, hint = "http://…/epg.xml.gz") { value ->
                 settings.epgUrl = value
                 rebuild()
                 host.lifecycleScope.launch { epg.refresh() }
+            }
+        })
+        val offsets = listOf(-720, -660, -600, -540, -480, -420, -360, -300, -240, -180, -120, -60, -30, 0, 30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660, 720)
+        items.add(Item.Row(string(R.string.set_epg_offset), formatOffset(settings.epgOffsetMinutes), string(R.string.set_epg_offset_summary)) {
+            choose(R.string.set_epg_offset, offsets.map(::formatOffset), offsets.indexOf(settings.epgOffsetMinutes)) {
+                settings.epgOffsetMinutes = offsets[it]
+                epg.notifyChanged()
             }
         })
         items.add(Item.Row(string(R.string.set_epg_refresh), "", epgStatus()) {
@@ -204,6 +225,29 @@ class SettingsSection(host: MainActivity) : Section(host, R.layout.section_setti
                 })
             }
         })
+        val hiddenGroupList = repo.hiddenGroups().toList()
+        items.add(Item.Row(string(R.string.set_hidden_groups), hiddenGroupList.size.toString()) {
+            if (hiddenGroupList.isEmpty()) {
+                host.osd.show(string(R.string.set_hidden_groups_none))
+            } else {
+                val labels = listOf(string(R.string.restore_all)) + hiddenGroupList.map { it.ifBlank { string(R.string.group_uncategorized) } }
+                TvDialog.options(host, string(R.string.set_hidden_groups), labels) { i ->
+                    host.lifecycleScope.launch {
+                        if (i == 0) repo.restoreAllHiddenGroups() else repo.setGroupHidden(hiddenGroupList[i - 1], false)
+                        host.osd.show(string(R.string.groups_restored))
+                        rebuild()
+                    }
+                }
+            }
+        })
+        items.add(Item.Row(string(R.string.set_reset_group_order)) {
+            host.lifecycleScope.launch {
+                repo.saveGroupOrder(emptyList())
+                host.osd.show(string(R.string.group_order_reset))
+            }
+        })
+        val pinActive = settings.parentalPin.isNotEmpty()
+        items.add(Item.Row(string(R.string.set_parental), onOff(pinActive), string(R.string.set_parental_summary)) { manageParental() })
         items.add(Item.Row(string(R.string.set_clear_broken), repo.broken.value.size.toString()) {
             repo.clearAllBroken()
             host.osd.show(string(R.string.broken_cleared))
@@ -229,6 +273,55 @@ class SettingsSection(host: MainActivity) : Section(host, R.layout.section_setti
         items.add(Item.Row(string(R.string.set_about), "", string(R.string.set_about_value, BuildConfig.VERSION_NAME, MediaLibraryInfo.VERSION)) {})
 
         adapter.submit(items)
+    }
+
+    private fun formatOffset(min: Int): String {
+        if (min == 0) return "0"
+        val sign = if (min > 0) "+" else "−"
+        val abs = kotlin.math.abs(min)
+        val h = abs / 60
+        val m = abs % 60
+        return if (m == 0) "$sign$h sa" else if (h == 0) "$sign$m dk" else "$sign$h sa $m dk"
+    }
+
+    private fun manageParental() {
+        if (settings.parentalPin.isEmpty()) {
+            TvDialog.input(host, string(R.string.parental_set_title), "", hint = "0000", numeric = true) { pin ->
+                if (!Regex("^\\d{4}$").matches(pin)) {
+                    host.osd.show(string(R.string.parental_invalid))
+                    return@input
+                }
+                settings.parentalPin = pin
+                host.osd.show(string(R.string.parental_saved))
+                rebuild()
+            }
+            return
+        }
+        val labels = listOf(string(R.string.parental_change), string(R.string.parental_relock), string(R.string.parental_disable))
+        TvDialog.options(host, string(R.string.set_parental), labels) { i ->
+            if (i == 1) {
+                ParentalLock.clearSession()
+                host.osd.show(string(R.string.parental_relocked))
+                return@options
+            }
+            ParentalLock.verifyPin(host, string(R.string.parental_pin_title), { host.osd.show(it, 3_500) }) {
+                if (i == 0) {
+                    TvDialog.input(host, string(R.string.parental_set_title), "", hint = "0000", numeric = true) { np ->
+                        if (!Regex("^\\d{4}$").matches(np)) {
+                            host.osd.show(string(R.string.parental_invalid))
+                        } else {
+                            settings.parentalPin = np
+                            host.osd.show(string(R.string.parental_saved))
+                        }
+                    }
+                } else {
+                    settings.parentalPin = ""
+                    ParentalLock.clearSession()
+                    host.osd.show(string(R.string.parental_disabled))
+                    rebuild()
+                }
+            }
+        }
     }
 
     private fun choose(titleRes: Int, labels: List<String>, selected: Int, apply: (Int) -> Unit) {

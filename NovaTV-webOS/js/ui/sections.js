@@ -36,6 +36,16 @@
                 NV.ui.osd('Kanal sırası kaydedildi');
             });
         });
+        if (NV.parental.isEnabled()) {
+            var locked = NV.channels.isKeyExplicitlyLocked(ch.key);
+            labels.push(locked ? 'Kilidi kaldır' : 'PIN ile kilitle');
+            actions.push(function () {
+                NV.parental.verifyPin(locked ? 'Kilidi kaldırmak için PIN' : 'Kilitlemek için PIN', function () {
+                    NV.channels.setChannelLocked(ch.key, !locked);
+                    NV.ui.osd(ch.name + (locked ? ' kilidi kaldırıldı' : ' kilitlendi'));
+                });
+            });
+        }
         if (NV.channels.isBroken(ch.key)) {
             labels.push('“Çalışmıyor” işaretini kaldır');
             actions.push(function () { NV.channels.clearBroken(ch.key); });
@@ -111,7 +121,7 @@
                     body.textContent = '';
                     prog.style.display = 'none';
                 } else {
-                    NV.ui.bindLogo(plate, ch.logo, ch.name);
+                    NV.ui.bindLogo(plate, ch.logo || NV.epg.channelIcon(ch), ch.name);
                     caption.textContent = NV.settings.lastChannel() ? 'SON İZLENEN KANAL' : 'CANLI TV';
                     title.textContent = (ch.number ? ch.number + '  ' : '') + ch.name;
                     nn = NV.epg.nowNext(ch);
@@ -137,7 +147,7 @@
                 c = recentCards[j];
                 if (j < recentItems.length) {
                     c.style.display = '';
-                    NV.ui.bindLogo(c._plate, recentItems[j].logo, recentItems[j].name);
+                    NV.ui.bindLogo(c._plate, recentItems[j].logo || NV.epg.channelIcon(recentItems[j]), recentItems[j].name);
                     c._name.textContent = recentItems[j].name;
                 } else {
                     c.style.display = 'none';
@@ -197,14 +207,17 @@
     NV.sections.channels = function (host, mode) {
         var el = NV.el('div', 'section channels ' + mode), titles = { all: 'Tüm Kanallar', fav: 'Favoriler', recent: 'Son İzlenenler' };
         var hdr = el.appendChild(header(titles[mode]));
+        var viewBtn = hdr.appendChild(NV.ui.button('Izgara', null, 'small view-btn'));
         var action = hdr.appendChild(NV.ui.button('Listeyi temizle', null, 'small'));
         var filters = el.appendChild(NV.el('div', 'filters'));
         var search = filters.appendChild(NV.el('input', 'text-input search'));
         var sourceBtn = filters.appendChild(NV.ui.button('Kaynak: Tümü', null, 'filter-btn'));
         var listHost = el.appendChild(NV.el('div', 'list-host'));
+        var gridHost = el.appendChild(NV.el('div', 'list-host hidden'));
         var empty = el.appendChild(NV.el('div', 'empty hidden'));
         var hint = el.appendChild(NV.el('div', 'hint', 'OK: izle • KIRMIZI veya OK basılı tut: seçenekler • SARI: favori'));
-        var rows = mode === 'all' ? 6 : 7, area = 'list', active = false, query = '', sourceId = null;
+        var rows = mode === 'all' ? 6 : 7, gridRowH = mode === 'all' ? 154 : 168, isGrid = false;
+        var area = 'list', active = false, query = '', sourceId = null;
         var moving = null, beforeMove = null, moveLayer = null, lastKey = null;
 
         search.type = 'text';
@@ -213,8 +226,9 @@
         if (mode !== 'all') filters.style.display = 'none';
         if (mode !== 'recent') action.style.display = 'none';
         listHost.style.height = (rows * 76) + 'px';
+        gridHost.style.height = (3 * gridRowH) + 'px';
 
-        var list = new NV.ui.VirtualList(listHost, {
+        var listView = new NV.ui.VirtualList(listHost, {
             rows: rows, rowHeight: 76,
             create: NV.ui.createChannelRow,
             render: function (row, ch, i) {
@@ -222,6 +236,29 @@
             },
             onFocus: function (ch) { lastKey = ch.key; }
         });
+        var gridView = new NV.ui.VirtualGrid(gridHost, {
+            cols: 4, visibleRows: 3, rowHeight: gridRowH, colWidth: 205, colGap: 12,
+            create: NV.ui.createChannelCard,
+            render: function (card, ch, i) {
+                NV.ui.renderChannelCard(card, ch, i, { numberByPosition: !!moving, movingKey: moving });
+            },
+            onFocus: function (ch) { lastKey = ch.key; }
+        });
+
+        function activeView() { return isGrid ? gridView : listView; }
+
+        function syncViewMode() {
+            var want = !!NV.settings.get('gridView');
+            isGrid = want;
+            NV.show(listHost, !want);
+            NV.show(gridHost, want);
+            NV.ui.setButtonLabel(viewBtn, want ? 'Liste' : 'Izgara');
+        }
+
+        function toggleView() {
+            NV.settings.set('gridView', !isGrid);
+            render();
+        }
 
         function compute() {
             var snap = NV.channels.snapshot(), out = [], keys, i, c, nq, num, exact;
@@ -246,24 +283,28 @@
         }
 
         function render() {
-            var items = compute(), snap = NV.channels.snapshot(), idx;
+            var items = compute(), snap = NV.channels.snapshot(), idx, view;
+            syncViewMode();
+            view = activeView();
             hdr._count.textContent = items.length + ' kanal';
-            list.setItems(items, 0);
-            idx = lastKey ? list.indexWhere(function (c) { return c.key === lastKey; }) : -1;
-            if (idx >= 0) list.setIndex(idx); else list.draw(true);
+            view.setItems(items, 0);
+            idx = lastKey ? view.indexWhere(function (c) { return c.key === lastKey; }) : -1;
+            if (idx >= 0) view.setIndex(idx); else view.draw(true);
             empty.textContent = snap.loaded && !snap.sources.length ? 'Kanal yok. Önce “IPTV Kaynakları” bölümünden bir kaynak ekleyin.' :
                 (mode === 'fav' ? 'Henüz favori kanal yok.\nBir kanalda SARI tuşa basın veya seçeneklerden “Favorilere ekle”yi seçin.' :
                     (mode === 'recent' ? 'Henüz kanal izlenmedi.' : 'Kanal bulunamadı.'));
             NV.show(empty, !items.length);
-            if (!items.length && area === 'list' && active) area = mode === 'all' ? 'search' : (mode === 'recent' ? 'action' : 'list');
+            if (!items.length && area === 'list' && active) area = mode === 'all' ? 'search' : 'view';
             sourceBtn._label.textContent = sourceId === null ? 'Kaynak: Tümü' : 'Kaynak: ' + ((snap.source(sourceId) || {}).name || '?');
             paint();
         }
 
         function paint() {
-            list.setActive(active && area === 'list');
+            listView.setActive(active && area === 'list' && !isGrid);
+            gridView.setActive(active && area === 'list' && isGrid);
             if (active && area === 'search') search.classList.add('focused'); else search.classList.remove('focused');
             if (active && area === 'source') sourceBtn.classList.add('focused'); else sourceBtn.classList.remove('focused');
+            if (active && area === 'view') viewBtn.classList.add('focused'); else viewBtn.classList.remove('focused');
             if (active && area === 'action') action.classList.add('focused'); else action.classList.remove('focused');
         }
 
@@ -293,7 +334,7 @@
         function playGroup() { return mode === 'fav' ? 'fav' : 'all'; }
 
         function options() {
-            var ch = list.current(), extras = [];
+            var ch = activeView().current(), extras = [];
             if (!ch) return;
             if (mode === 'all') extras.push(['Taşı (yeniden sırala)', function () { startMove(); }]);
             if (mode === 'fav') {
@@ -305,34 +346,39 @@
         }
 
         function startMove() {
-            var ch = list.current();
+            var view = activeView(), ch = view.current(), stepY = isGrid ? 4 : 1;
             if (!ch) return;
             if (query || sourceId !== null) { NV.ui.osd('Sıralamak için arama ve kaynak filtresini kaldırın.'); return; }
             moving = ch.key;
-            beforeMove = list.items.slice();
-            hint.textContent = 'Taşıma modu: ▲▼ ile konumu değiştirin, OK ile kaydedin, GERİ ile iptal edin';
+            beforeMove = view.items.slice();
+            hint.textContent = isGrid ? 'Taşıma modu: ok tuşlarıyla konumu değiştirin, OK ile kaydedin, GERİ ile iptal edin' : 'Taşıma modu: ▲▼ ile konumu değiştirin, OK ile kaydedin, GERİ ile iptal edin';
             hint.classList.add('accent');
-            list.refresh();
+            view.refresh();
             // Back must cancel the move instead of leaving the screen.
             moveLayer = {
                 closable: true,
-                onBack: function () { list.setItems(beforeMove, list.indexWhere(function (c) { return c.key === moving; })); endMove(); },
+                onBack: function () { view.setItems(beforeMove, view.indexWhere(function (c) { return c.key === moving; })); endMove(); },
                 handleKey: function (code) {
-                    var from = list.index, to, items;
-                    if (code === K.UP || code === K.DOWN || code === K.CH_UP || code === K.CH_DOWN) {
-                        to = from + (code === K.UP ? -1 : code === K.DOWN ? 1 : code === K.CH_UP ? -10 : 10);
-                        to = Math.max(0, Math.min(list.items.length - 1, to));
+                    var from = view.index, to = from, items;
+                    if (code === K.UP) to = from - stepY;
+                    else if (code === K.DOWN) to = from + stepY;
+                    else if (isGrid && code === K.LEFT) to = from - 1;
+                    else if (isGrid && code === K.RIGHT) to = from + 1;
+                    else if (code === K.CH_UP) to = from - 10;
+                    else if (code === K.CH_DOWN) to = from + 10;
+                    if (to !== from) {
+                        to = Math.max(0, Math.min(view.items.length - 1, to));
                         if (to !== from) {
-                            items = list.items.slice();
+                            items = view.items.slice();
                             items.splice(to, 0, items.splice(from, 1)[0]);
-                            list.items = items;
-                            list.setIndex(to);
-                            list.refresh();
+                            view.items = items;
+                            view.setIndex(to);
+                            view.refresh();
                         }
                         return true;
                     }
                     if (code === K.OK) {
-                        NV.channels.saveOrder(list.items.map(function (c) { return c.key; }));
+                        NV.channels.saveOrder(view.items.map(function (c) { return c.key; }));
                         lastKey = moving;
                         endMove();
                         NV.ui.osd('Kanal sırası kaydedildi');
@@ -357,25 +403,35 @@
         NV.events.on('channels', function () { if (host.isVisible(section) && !moving) render(); });
         NV.events.on('lists', function () {
             if (!host.isVisible(section) || moving) return;
-            if (mode === 'all') list.refresh(); else render();
+            if (mode === 'all') activeView().refresh(); else render();
         });
-        NV.events.on('epg', function () { if (host.isVisible(section)) list.refresh(); });
+        NV.events.on('epg', function () { if (host.isVisible(section)) activeView().refresh(); });
 
         var section = {
             el: el,
             onShow: render,
             focusContent: function () {
+                var view = activeView();
                 active = true;
-                area = list.items.length ? 'list' : (mode === 'all' ? 'search' : (mode === 'recent' ? 'action' : 'list'));
-                if (area === 'action' && action.style.display === 'none') area = 'list';
+                area = view.items.length ? 'list' : (mode === 'all' ? 'search' : 'view');
                 paint();
-                return area !== 'list' || list.items.length > 0 || mode === 'all';
+                return true;
             },
             blur: function () { active = false; search.blur(); paint(); },
             showSource: function (id) { sourceId = id; query = ''; search.value = ''; lastKey = null; render(); },
             handleLongOk: function () { if (area === 'list') options(); else section.handleKey(K.OK); },
             handleKey: function (code) {
-                var ch;
+                var view = activeView(), ch;
+                if (area === 'view') {
+                    if (code === K.OK) { toggleView(); return true; }
+                    if (code === K.RIGHT && mode === 'recent') { area = 'action'; paint(); return true; }
+                    if (code === K.DOWN) {
+                        if (mode === 'all') { area = 'source'; paint(); }
+                        else if (view.items.length) { area = 'list'; paint(); }
+                        return true;
+                    }
+                    return code !== K.LEFT;
+                }
                 if (area === 'search') {
                     if (code === K.OK) {
                         if (document.activeElement === search) {
@@ -383,43 +439,58 @@
                             query = search.value.replace(/^\s+|\s+$/g, '');
                             lastKey = null;
                             render();
-                            if (list.items.length) { area = 'list'; paint(); }
+                            if (activeView().items.length) { area = 'list'; paint(); }
                         } else {
                             search.focus(); // opens the on-screen keyboard
                         }
                         return true;
                     }
+                    if (code === K.UP) { search.blur(); area = 'view'; paint(); return true; }
                     if (code === K.RIGHT) { search.blur(); area = 'source'; paint(); return true; }
-                    if (code === K.DOWN) { search.blur(); if (list.items.length) { area = 'list'; paint(); } return true; }
+                    if (code === K.DOWN) { search.blur(); if (view.items.length) { area = 'list'; paint(); } return true; }
                     if (code === K.LEFT) { search.blur(); return false; }
-                    return code === K.UP;
+                    return false;
                 }
                 if (area === 'source') {
                     if (code === K.OK) { pickSource(); return true; }
+                    if (code === K.UP) { area = 'view'; paint(); return true; }
                     if (code === K.LEFT) { area = 'search'; paint(); return true; }
-                    if (code === K.DOWN) { if (list.items.length) { area = 'list'; paint(); } return true; }
+                    if (code === K.DOWN) { if (view.items.length) { area = 'list'; paint(); } return true; }
                     return true;
                 }
                 if (area === 'action') {
                     if (code === K.OK) { NV.channels.clearRecents(); NV.ui.osd('Son izlenenler temizlendi'); return true; }
-                    if (code === K.DOWN && list.items.length) { area = 'list'; paint(); return true; }
-                    return code !== K.LEFT;
+                    if (code === K.LEFT) { area = 'view'; paint(); return true; }
+                    if (code === K.DOWN && view.items.length) { area = 'list'; paint(); return true; }
+                    return true;
                 }
-                // list
-                ch = list.current();
-                if (code === K.UP) {
-                    if (list.index === 0) {
-                        if (mode === 'all') { area = 'search'; paint(); }
-                        else if (mode === 'recent') { area = 'action'; paint(); }
+                // list or grid
+                ch = view.current();
+                if (isGrid) {
+                    if (code === K.UP) {
+                        if (!gridView.move(-1, 0)) { area = mode === 'all' ? 'search' : 'view'; paint(); }
                         return true;
                     }
-                    list.move(-1); return true;
+                    if (code === K.DOWN) { gridView.move(1, 0); return true; }
+                    if (code === K.LEFT) return gridView.move(0, -1);
+                    if (code === K.RIGHT) { gridView.move(0, 1); return true; }
+                    if (code === K.CH_UP) { gridView.movePage(-3); return true; }
+                    if (code === K.CH_DOWN) { gridView.movePage(3); return true; }
+                } else {
+                    if (code === K.UP) {
+                        if (listView.index === 0) {
+                            area = mode === 'all' ? 'search' : 'view';
+                            paint();
+                            return true;
+                        }
+                        listView.move(-1); return true;
+                    }
+                    if (code === K.DOWN) { listView.move(1); return true; }
+                    if (code === K.CH_UP) { listView.move(-rows); return true; }
+                    if (code === K.CH_DOWN) { listView.move(rows); return true; }
+                    if (code === K.RIGHT) return true;
+                    if (code === K.LEFT) return false;
                 }
-                if (code === K.DOWN) { list.move(1); return true; }
-                if (code === K.CH_UP) { list.move(-rows); return true; }
-                if (code === K.CH_DOWN) { list.move(rows); return true; }
-                if (code === K.RIGHT) return true;
-                if (code === K.LEFT) return false;
                 if (!ch) return false;
                 if (code === K.OK) { host.play(ch, playGroup()); return true; }
                 if (code === K.RED) { options(); return true; }
@@ -442,8 +513,10 @@
         var groupHost = cols.appendChild(NV.el('div', 'cat-groups'));
         cols.appendChild(NV.el('div', 'cat-divider'));
         var chHost = cols.appendChild(NV.el('div', 'cat-channels'));
-        var empty = chHost.appendChild(NV.el('div', 'empty hidden', 'Bir kategori seçin'));
-        var area = 'groups', active = false, selected = null;
+        var chGridHost = cols.appendChild(NV.el('div', 'cat-channels hidden'));
+        var empty = cols.appendChild(NV.el('div', 'empty cat-empty hidden', 'Bir kategori seçin'));
+        el.appendChild(NV.el('div', 'hint', 'OK: aç • KIRMIZI veya OK basılı tut: sırala / gizle / kilitle • SARI: favori'));
+        var area = 'groups', active = false, selected = null, isGrid = false;
 
         var groups = new NV.ui.VirtualList(groupHost, {
             rows: 8, rowHeight: 66,
@@ -454,7 +527,7 @@
                 return r;
             },
             render: function (row, g) {
-                row._name.textContent = g.name || 'Diğer';
+                row._name.textContent = (NV.channels.isGroupLocked(g.name) ? '🔒 ' : '') + (g.name || 'Diğer');
                 row._count.textContent = String(g.count);
                 if (g.name === selected) row.classList.add('activated'); else row.classList.remove('activated');
             },
@@ -462,14 +535,43 @@
                 if (g && g.name !== selected) { selected = g.name; showChannels(); }
             }, 150)
         });
-        var channels = new NV.ui.VirtualList(chHost, {
+        var chList = new NV.ui.VirtualList(chHost, {
             rows: 7, rowHeight: 76,
             create: NV.ui.createChannelRow,
             render: function (row, ch, i) { NV.ui.renderChannelRow(row, ch, i); }
         });
+        var chGrid = new NV.ui.VirtualGrid(chGridHost, {
+            cols: 3, visibleRows: 3, rowHeight: 168, colWidth: 158, colGap: 10,
+            create: NV.ui.createChannelCard,
+            render: function (card, ch, i) { NV.ui.renderChannelCard(card, ch, i); }
+        });
+
+        function chView() { return isGrid ? chGrid : chList; }
+
+        function groupOptions(g) {
+            var label = g.name || 'Diğer', labels = ['Yukarı taşı', 'Aşağı taşı', 'Kategoriyi gizle'], actions = [
+                function () { NV.channels.moveGroup(g.name, -1); },
+                function () { NV.channels.moveGroup(g.name, 1); },
+                function () { NV.channels.setGroupHidden(g.name, true); NV.ui.osd(label + ' gizlendi'); }
+            ];
+            if (NV.parental.isEnabled()) {
+                var locked = NV.channels.isGroupLocked(g.name);
+                labels.push(locked ? 'Kilidi kaldır' : 'PIN ile kilitle');
+                actions.push(function () {
+                    NV.parental.verifyPin(locked ? 'Kilidi kaldırmak için PIN' : 'Kilitlemek için PIN', function () {
+                        NV.channels.setGroupLocked(g.name, !locked);
+                        NV.ui.osd(label + (locked ? ' kilidi kaldırıldı' : ' kilitlendi'));
+                    });
+                });
+            }
+            NV.dialog.options(label, labels, -1, function (idx) { actions[idx](); });
+        }
 
         function render() {
             var snap = NV.channels.snapshot(), items = [], i;
+            isGrid = !!NV.settings.get('gridView');
+            NV.show(chHost, !isGrid);
+            NV.show(chGridHost, isGrid);
             for (i = 0; i < snap.groups.length; i++) items.push({ name: snap.groups[i], count: snap.byGroup[snap.groups[i]].length });
             hdr._count.textContent = items.length + ' kategori';
             if (selected === null || !snap.byGroup[selected]) selected = items.length ? items[0].name : null;
@@ -478,11 +580,12 @@
             while (i < items.length && items[i].name !== selected) i++;
             if (i < items.length) groups.setIndex(i);
             showChannels();
+            paint();
         }
 
         function showChannels() {
             var snap = NV.channels.snapshot(), items = selected === null ? [] : snap.inGroup(selected);
-            channels.setItems(items, 0);
+            chView().setItems(items, 0);
             groups.refresh();
             empty.textContent = snap.loaded && !snap.sources.length ? 'Kanal yok. Önce bir kaynak ekleyin.' : 'Bir kategori seçin';
             NV.show(empty, !items.length);
@@ -490,12 +593,13 @@
 
         function paint() {
             groups.setActive(active && area === 'groups');
-            channels.setActive(active && area === 'channels');
+            chList.setActive(active && area === 'channels' && !isGrid);
+            chGrid.setActive(active && area === 'channels' && isGrid);
         }
 
         NV.events.on('channels', function () { if (host.isVisible(section)) render(); });
-        NV.events.on('lists', function () { if (host.isVisible(section)) channels.refresh(); });
-        NV.events.on('epg', function () { if (host.isVisible(section)) channels.refresh(); });
+        NV.events.on('lists', function () { if (host.isVisible(section)) { groups.refresh(); chView().refresh(); } });
+        NV.events.on('epg', function () { if (host.isVisible(section)) chView().refresh(); });
 
         var section = {
             el: el,
@@ -503,27 +607,39 @@
             focusContent: function () { active = true; area = 'groups'; paint(); return groups.items.length > 0; },
             blur: function () { active = false; paint(); },
             handleLongOk: function () {
-                var ch = channels.current();
-                if (area === 'channels' && ch) channelOptions(host, ch, 'g:' + ch.group); else section.handleKey(K.OK);
+                var ch = chView().current(), g = groups.current();
+                if (area === 'channels' && ch) channelOptions(host, ch, 'g:' + ch.group);
+                else if (area === 'groups' && g) groupOptions(g);
+                else section.handleKey(K.OK);
             },
             handleKey: function (code) {
-                var ch;
+                var view = chView(), ch, g;
                 if (area === 'groups') {
                     if (code === K.UP) { groups.move(-1); return true; }
                     if (code === K.DOWN) { groups.move(1); return true; }
-                    if ((code === K.RIGHT || code === K.OK) && channels.items.length) {
+                    if (code === K.RED && (g = groups.current())) { groupOptions(g); return true; }
+                    if ((code === K.RIGHT || code === K.OK) && view.items.length) {
                         if (groups.current() && groups.current().name !== selected) { selected = groups.current().name; showChannels(); }
                         area = 'channels'; paint(); return true;
                     }
                     return code !== K.LEFT;
                 }
-                ch = channels.current();
-                if (code === K.UP) { channels.move(-1); return true; }
-                if (code === K.DOWN) { channels.move(1); return true; }
-                if (code === K.CH_UP) { channels.move(-7); return true; }
-                if (code === K.CH_DOWN) { channels.move(7); return true; }
-                if (code === K.LEFT) { area = 'groups'; paint(); return true; }
-                if (code === K.RIGHT) return true;
+                ch = view.current();
+                if (isGrid) {
+                    if (code === K.UP) { chGrid.move(-1, 0); return true; }
+                    if (code === K.DOWN) { chGrid.move(1, 0); return true; }
+                    if (code === K.LEFT) { if (!chGrid.move(0, -1)) { area = 'groups'; paint(); } return true; }
+                    if (code === K.RIGHT) { chGrid.move(0, 1); return true; }
+                    if (code === K.CH_UP) { chGrid.movePage(-3); return true; }
+                    if (code === K.CH_DOWN) { chGrid.movePage(3); return true; }
+                } else {
+                    if (code === K.UP) { chList.move(-1); return true; }
+                    if (code === K.DOWN) { chList.move(1); return true; }
+                    if (code === K.CH_UP) { chList.move(-7); return true; }
+                    if (code === K.CH_DOWN) { chList.move(7); return true; }
+                    if (code === K.LEFT) { area = 'groups'; paint(); return true; }
+                    if (code === K.RIGHT) return true;
+                }
                 if (!ch) return false;
                 if (code === K.OK) { host.play(ch, 'g:' + ch.group); return true; }
                 if (code === K.RED) { channelOptions(host, ch, 'g:' + ch.group); return true; }

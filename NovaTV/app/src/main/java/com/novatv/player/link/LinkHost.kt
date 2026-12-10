@@ -22,9 +22,10 @@ class LinkHost(
     private val scope: CoroutineScope,
     private val settings: Settings,
     repo: ChannelRepository,
+    http: com.novatv.player.core.HttpClients,
 ) {
     val tokens = ManageTokens(context)
-    val manage = ManageApi(context, repo) { LinkNetwork.deviceName(context) }
+    val manage = ManageApi(context, repo, http) { LinkNetwork.deviceName(context) }
 
     private var server: LinkServer? = null
     private var advertiser: LinkNetwork.Advertiser? = null

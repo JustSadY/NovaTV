@@ -595,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
                         stop = parse_xmltv_time(elem.get("stop")) or start
                         if start and stop and stop >= start_limit and start <= end_limit:
                             for child in list(elem):
-                                if child.tag not in ("title", "desc", "sub-title"):
+                                if child.tag not in ("title", "desc", "sub-title", "icon"):
                                     elem.remove(child)
                             out.write(ET.tostring(elem, encoding="unicode"))
                             out.write("\n")

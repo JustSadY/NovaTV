@@ -34,9 +34,11 @@ import com.novatv.player.core.RemoteKeys
 import com.novatv.player.core.TimeFmt
 import com.novatv.player.data.Channel
 import com.novatv.player.data.ChannelSnapshot
+import com.novatv.player.link.ManageApi
 import com.novatv.player.player.LivePlayer
 import com.novatv.player.player.TrackHelper
 import com.novatv.player.ui.common.Osd
+import com.novatv.player.ui.common.ParentalLock
 import com.novatv.player.ui.common.TvDialog
 import com.novatv.player.ui.home.MainActivity
 import kotlinx.coroutines.launch
@@ -78,11 +80,24 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
     // Zapping debounce: the first press tunes immediately, rapid presses only move the banner.
     private var pendingTune: Channel? = null
     private var lastTuneAt = 0L
-    private val tuneRunnable = Runnable { pendingTune?.let { tuneNow(it, showBanner = false) } }
+    private val tuneRunnable = Runnable { pendingTune?.let { tuneGuarded(it, showBanner = false) } }
 
     // Direct number entry.
     private val digits = StringBuilder()
     private val numberCommit = Runnable { commitNumber() }
+
+    // Failover URLs already attempted for the current logical channel tune.
+    private val triedUrls = HashSet<String>()
+
+    // Sleep timer.
+    private var sleepEndAt = 0L
+    private val sleepRunnable = Runnable {
+        sleepEndAt = 0L
+        osd.show(getString(R.string.sleep_triggered), 4_000)
+        live.stop()
+        if (isTaskRoot) startActivity(Intent(this, MainActivity::class.java))
+        finish()
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -112,7 +127,7 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
         panel = ChannelPanel(findViewById(R.id.channel_panel), epg, object : ChannelPanel.Callbacks {
             override fun onChannelChosen(channel: Channel, groupId: String) {
                 zapGroup = groupId
-                if (channel.key == current?.key) panel.close() else tuneNow(channel)
+                if (channel.key == current?.key) panel.close() else tuneGuarded(channel)
             }
 
             override fun onToggleFavorite(channel: Channel) = toggleFavorite(channel)
@@ -147,7 +162,19 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
                     }
                 }
                 launch { repo.broken.collect { panel.updateMarks(repo.favorites.value.toSet(), it) } }
+                launch { AppGraph.link.manage.events.collect { osd.show(it, 4_000) } }
+                launch { AppGraph.link.manage.remote.collect { handleRemote(it) } }
             }
+        }
+    }
+
+    private fun handleRemote(cmd: ManageApi.RemoteCommand) {
+        when (cmd) {
+            is ManageApi.RemoteCommand.Play -> snapshot.byKey(cmd.key)?.let { tuneGuarded(it) }
+            is ManageApi.RemoteCommand.Step -> zap(cmd.delta)
+            is ManageApi.RemoteCommand.Pause -> togglePause()
+            is ManageApi.RemoteCommand.Seek -> seekBy(cmd.deltaSec * 1_000L)
+            is ManageApi.RemoteCommand.Live -> jumpToLive()
         }
     }
 
@@ -181,7 +208,7 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
         playerView.player = live.ensurePlayer()
         val ch = current
         if (ch != null) {
-            tuneNow(ch, showBanner = true)
+            tuneGuarded(ch, showBanner = true)
         } else if (snapshot.loaded && snapshot.isEmpty) {
             showNoChannels()
         }
@@ -245,10 +272,14 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
 
     private fun refreshBanner() {
         val ch = banner.channel ?: return
-        banner.refresh(repo.isFavorite(ch.key), qualityLabel())
+        banner.refresh(repo.isFavorite(ch.key), qualityLabel(), offsetLabel())
     }
 
     // ---------------------------------------------------------------- tuning
+
+    private fun tuneGuarded(ch: Channel, showBanner: Boolean = true) {
+        ParentalLock.guard(this, ch, { osd.show(it, 3_500) }) { tuneNow(ch, showBanner) }
+    }
 
     private fun tuneNow(ch: Channel, showBanner: Boolean = true) {
         handler.removeCallbacks(tuneRunnable)
@@ -256,8 +287,11 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
         val previous = current
         if (previous != null && previous.key != ch.key) settings.previousChannelKey = previous.key
         current = ch
+        triedUrls.clear()
+        triedUrls.add(ch.url)
         readyKey = null
         lastTuneAt = SystemClock.uptimeMillis()
+        applyAspect()
         hideError()
         hideNoChannels()
         panel.setPlaying(ch.key)
@@ -275,17 +309,19 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
         val groupList = groupChannels(zapGroup)
         val list = if (base != null && groupList.any { it.key == base.key }) groupList else all
         if (list.isEmpty()) return
-        val idx = list.indexOfFirst { it.key == base?.key }
-        val nextIdx = if (idx < 0) {
-            if (delta > 0) 0 else list.size - 1
-        } else {
-            ((idx + delta) % list.size + list.size) % list.size
+        val broken = if (settings.skipBroken) repo.broken.value else emptySet()
+        val startIdx = list.indexOfFirst { it.key == base?.key }
+        var idx = startIdx
+        var target = list[0]
+        for (step in 1..list.size) {
+            idx = if (idx < 0) (if (delta > 0) 0 else list.size - 1) else ((idx + delta) % list.size + list.size) % list.size
+            target = list[idx]
+            if (target.key !in broken) break
         }
-        val target = list[nextIdx]
         showBanner(target)
         val now = SystemClock.uptimeMillis()
         if (pendingTune == null && now - lastTuneAt > ZAP_IMMEDIATE_GAP_MS) {
-            tuneNow(target, showBanner = false)
+            tuneGuarded(target, showBanner = false)
         } else {
             pendingTune = target
             handler.removeCallbacks(tuneRunnable)
@@ -301,11 +337,34 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
 
     private fun recall() {
         val prev = snapshot.byKey(settings.previousChannelKey) ?: return
-        tuneNow(prev)
+        tuneGuarded(prev)
     }
 
     private fun showBanner(ch: Channel) {
-        banner.show(ch, settings.bannerSeconds, repo.isFavorite(ch.key), if (ch.key == current?.key) qualityLabel() else null)
+        val same = ch.key == current?.key
+        banner.show(ch, settings.bannerSeconds, repo.isFavorite(ch.key), if (same) qualityLabel() else null, if (same) offsetLabel() else null)
+    }
+
+    private fun offsetLabel(): String? {
+        val sec = (live.liveOffsetMs() / 1000L).toInt()
+        return if (sec > 0) "−${sec} sn" else null
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        val res = live.seekBy(deltaMs)
+        if (res == null) {
+            osd.show(getString(R.string.seek_unsupported))
+            return
+        }
+        val sec = (-res / 1000L).toInt()
+        osd.show(if (sec == 0) getString(R.string.seek_live) else getString(R.string.seek_behind, sec))
+        current?.let { showBanner(it) }
+    }
+
+    private fun jumpToLive() {
+        live.jumpToLive()
+        osd.show(getString(R.string.seek_live))
+        current?.let { showBanner(it) }
     }
 
     // ---------------------------------------------------------------- keys
@@ -357,6 +416,9 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
             KeyEvent.KEYCODE_CAPTIONS -> if (first) showTrackDialog(C.TRACK_TYPE_TEXT)
             KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (first) showTrackDialog(C.TRACK_TYPE_AUDIO)
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> if (first) togglePause()
+            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> seekBy(-15_000L)
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> seekBy(+15_000L)
+            KeyEvent.KEYCODE_MEDIA_STOP -> if (first) jumpToLive()
             KeyEvent.KEYCODE_BOOKMARK, KeyEvent.KEYCODE_PROG_YELLOW -> if (first) current?.let { toggleFavorite(it) }
         }
         return true
@@ -367,7 +429,7 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
             digits.isNotEmpty() -> commitNumber()
             errorView.visibility == View.VISIBLE -> {
                 hideError()
-                live.retryNow()
+                current?.let { triedUrls.clear(); triedUrls.add(it.url); live.play(it) } ?: live.retryNow()
             }
             else -> toggleBanner()
         }
@@ -415,12 +477,22 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
                 showTrackDialog(C.TRACK_TYPE_TEXT)
             })
         }
-        items.add(QuickMenu.Item(R.drawable.ic_aspect, getString(R.string.menu_aspect, aspectLabel(settings.aspectMode))) { showAspectDialog() })
+        val curAspect = repo.channelAspect(ch.key)
+        val aspectText = if (curAspect == null) "${aspectLabel(settings.aspectMode)} (${getString(R.string.audio_default)})" else aspectLabel(curAspect)
+        items.add(QuickMenu.Item(R.drawable.ic_aspect, getString(R.string.menu_aspect, aspectText)) { showAspectDialog(ch) })
+        items.add(QuickMenu.Item(R.drawable.ic_chevron_left, getString(R.string.menu_rewind_15)) { seekBy(-15_000L) })
+        items.add(QuickMenu.Item(R.drawable.ic_chevron_right, getString(R.string.menu_forward_15)) { seekBy(+15_000L) })
+        if (live.liveOffsetMs() > 0L) {
+            items.add(QuickMenu.Item(R.drawable.ic_live, getString(R.string.menu_jump_live)) { jumpToLive() })
+        }
+        items.add(QuickMenu.Item(R.drawable.ic_history, getString(R.string.menu_sleep, sleepLabel())) { showSleepDialog() })
         items.add(QuickMenu.Item(R.drawable.ic_list, getString(R.string.menu_channel_list)) { openPanel() })
         items.add(QuickMenu.Item(R.drawable.ic_guide, getString(R.string.menu_guide)) { showGuide(ch) })
         items.add(QuickMenu.Item(R.drawable.ic_refresh, getString(R.string.menu_reload)) {
             hideError()
-            live.retryNow()
+            triedUrls.clear()
+            triedUrls.add(ch.url)
+            live.play(ch)
         })
         items.add(QuickMenu.Item(R.drawable.ic_info, getString(R.string.menu_stream_info)) { showStreamInfo(ch) })
         items.add(QuickMenu.Item(R.drawable.ic_home, getString(R.string.menu_home)) {
@@ -461,7 +533,7 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
         if (panel.isOpen) panel.close()
         if (menu.isOpen) menu.close()
         zapGroup = ChannelPanel.GROUP_ALL
-        tuneNow(ch)
+        tuneGuarded(ch)
     }
 
     private fun cancelNumber() {
@@ -491,11 +563,43 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
         }
     }
 
-    private fun showAspectDialog() {
-        val labels = listOf(aspectLabel(0), aspectLabel(1), aspectLabel(2))
-        TvDialog.options(this, getString(R.string.set_aspect), labels, settings.aspectMode) { i ->
-            settings.aspectMode = i
-            applyAspect()
+    private fun showAspectDialog(ch: Channel) {
+        val saved = repo.channelAspect(ch.key)
+        val labels = listOf(
+            "${getString(R.string.audio_default)} (${aspectLabel(settings.aspectMode)})",
+            aspectLabel(0),
+            aspectLabel(1),
+            aspectLabel(2),
+        )
+        TvDialog.options(this, getString(R.string.set_aspect), labels, if (saved == null) 0 else saved + 1) { i ->
+            val next = if (i == 0) null else i - 1
+            lifecycleScope.launch {
+                repo.setChannelAspect(ch.key, next)
+                applyAspect()
+            }
+        }
+    }
+
+    private fun sleepLabel(): String {
+        val rem = sleepEndAt - SystemClock.elapsedRealtime()
+        if (sleepEndAt == 0L || rem <= 0L) return getString(R.string.off)
+        return getString(R.string.sleep_minutes, ((rem + 59_999L) / 60_000L).toInt())
+    }
+
+    private fun showSleepDialog() {
+        val mins = listOf(0, 15, 30, 60, 90)
+        val labels = mins.map { if (it == 0) getString(R.string.off) else getString(R.string.sleep_minutes, it) }
+        TvDialog.options(this, getString(R.string.sleep_title), labels, if (sleepEndAt == 0L) 0 else -1) { i ->
+            handler.removeCallbacks(sleepRunnable)
+            val m = mins[i]
+            if (m == 0) {
+                sleepEndAt = 0L
+                osd.show(getString(R.string.sleep_cancelled))
+            } else {
+                sleepEndAt = SystemClock.elapsedRealtime() + m * 60_000L
+                handler.postDelayed(sleepRunnable, m * 60_000L)
+                osd.show(getString(R.string.sleep_set, m))
+            }
         }
     }
 
@@ -545,7 +649,8 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
     )
 
     private fun applyAspect() {
-        playerView.resizeMode = when (settings.aspectMode) {
+        val mode = current?.let { repo.channelAspect(it.key) } ?: settings.aspectMode
+        playerView.resizeMode = when (mode) {
             1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -615,10 +720,21 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
     }
 
     override fun onPlaybackProblem(channel: Channel, message: String, attempt: Int, maxAttempts: Int, fatal: Boolean) {
-        if (channel.key != current?.key) return
-        if (fatal) repo.markBroken(channel.key)
+        val cur = current ?: return
+        if (channel.key != cur.key) return
+        if (fatal) {
+            val backup = snapshot.alternatesOf(cur).firstOrNull { it.url !in triedUrls }
+            if (backup != null) {
+                triedUrls.add(backup.url)
+                hideError()
+                osd.show(getString(R.string.player_failover, backup.sourceName.ifBlank { backup.name }), 3_500)
+                live.play(backup.copy(key = cur.key, number = cur.number))
+                return
+            }
+            repo.markBroken(cur.key)
+        }
         // A single hiccup is retried silently (spinner only); show the card from the 2nd attempt.
-        if (fatal || attempt >= 2) showError(channel, message, attempt, maxAttempts, fatal)
+        if (fatal || attempt >= 2) showError(cur, message, attempt, maxAttempts, fatal)
     }
 
     override fun onTracksChanged(tracks: Tracks) {
@@ -648,6 +764,8 @@ class PlayerActivity : ComponentActivity(), LivePlayer.Listener {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_MENU,
             KeyEvent.KEYCODE_LAST_CHANNEL, KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD, KeyEvent.KEYCODE_MEDIA_STEP_FORWARD, KeyEvent.KEYCODE_MEDIA_STOP,
             KeyEvent.KEYCODE_BOOKMARK, KeyEvent.KEYCODE_PROG_YELLOW,
         )
 

@@ -19,6 +19,8 @@ class InfoBanner(private val root: View, private val epg: EpgRepository) {
     private val fav: ImageView = root.findViewById(R.id.ib_fav)
     private val source: TextView = root.findViewById(R.id.ib_source)
     private val quality: TextView = root.findViewById(R.id.ib_quality)
+    private val offset: TextView = root.findViewById(R.id.ib_offset)
+    private val poster: ImageView = root.findViewById(R.id.ib_poster)
     private val group: TextView = root.findViewById(R.id.ib_group)
     private val now: TextView = root.findViewById(R.id.ib_now)
     private val progress: ProgressBar = root.findViewById(R.id.ib_progress)
@@ -34,9 +36,9 @@ class InfoBanner(private val root: View, private val epg: EpgRepository) {
 
     val isVisible: Boolean get() = root.visibility == View.VISIBLE
 
-    fun show(ch: Channel, seconds: Int, isFavorite: Boolean, qualityLabel: String?) {
+    fun show(ch: Channel, seconds: Int, isFavorite: Boolean, qualityLabel: String?, offsetLabel: String? = null) {
         channel = ch
-        bind(ch, isFavorite, qualityLabel)
+        bind(ch, isFavorite, qualityLabel, offsetLabel)
         root.animate().cancel()
         if (!isVisible) {
             root.alpha = 0f
@@ -57,20 +59,21 @@ class InfoBanner(private val root: View, private val epg: EpgRepository) {
     }
 
     /** Re-binds the visible banner (EPG loaded, favorite toggled, resolution known). */
-    fun refresh(isFavorite: Boolean, qualityLabel: String?) {
+    fun refresh(isFavorite: Boolean, qualityLabel: String?, offsetLabel: String? = null) {
         val ch = channel ?: return
-        if (isVisible) bind(ch, isFavorite, qualityLabel)
+        if (isVisible) bind(ch, isFavorite, qualityLabel, offsetLabel)
     }
 
     fun dispose() {
         root.removeCallbacks(hideRunnable)
         LogoLoader.cancel(logo)
+        LogoLoader.cancel(poster)
     }
 
-    private fun bind(ch: Channel, isFavorite: Boolean, qualityLabel: String?) {
+    private fun bind(ch: Channel, isFavorite: Boolean, qualityLabel: String?, offsetLabel: String?) {
         val ctx = root.context
         number.text = if (ch.number > 0) ch.number.toString() else ""
-        LogoLoader.load(logo, ch.logo, ch.name)
+        LogoLoader.load(logo, ch.logo ?: epg.channelIcon(ch), ch.name)
         name.text = ch.name
         fav.visibility = if (isFavorite) View.VISIBLE else View.GONE
         if (ch.inMultipleSources && ch.sourceName.isNotEmpty()) {
@@ -85,6 +88,12 @@ class InfoBanner(private val root: View, private val epg: EpgRepository) {
         } else {
             quality.visibility = View.GONE
         }
+        if (offsetLabel != null) {
+            offset.visibility = View.VISIBLE
+            offset.text = offsetLabel
+        } else {
+            offset.visibility = View.GONE
+        }
         group.text = ch.group.ifBlank { ctx.getString(R.string.group_uncategorized) }
         clock.text = TimeFmt.now()
 
@@ -95,9 +104,19 @@ class InfoBanner(private val root: View, private val epg: EpgRepository) {
             now.text = ctx.getString(R.string.time_range, TimeFmt.hm(current.start), TimeFmt.hm(current.stop)) + "   " + current.title
             progress.visibility = View.VISIBLE
             progress.progress = (current.progress(nowMs) * 1000).toInt()
+            if (!current.icon.isNullOrBlank()) {
+                LogoLoader.load(poster, current.icon, current.title) { _, loaded ->
+                    poster.visibility = if (loaded) View.VISIBLE else View.GONE
+                }
+            } else {
+                LogoLoader.cancel(poster)
+                poster.visibility = View.GONE
+            }
         } else {
             now.text = ctx.getString(R.string.no_epg)
             progress.visibility = View.GONE
+            LogoLoader.cancel(poster)
+            poster.visibility = View.GONE
         }
         val upcoming = nn.next
         if (upcoming != null) {

@@ -20,6 +20,8 @@ class XmltvParser(
     val programmes = HashMap<String, ArrayList<Programme>>()
     /** Normalized display name -> XMLTV channel id (lower-case). */
     val nameIndex = HashMap<String, String>()
+    /** XMLTV channel id (lower-case) -> optional HTTP(S) logo icon URL. */
+    val channelIcons = HashMap<String, String>()
 
     private val keepIds = HashSet<String>()
     private var sawChannels = false
@@ -45,13 +47,20 @@ class XmltvParser(
         sawChannels = true
         val id = p.getAttributeValue(null, "id")?.trim()?.lowercase(Locale.ROOT)
         val names = ArrayList<String>(2)
+        var icon: String? = null
         val depth = p.depth
         while (true) {
             val e = p.next()
             if (e == XmlPullParser.END_DOCUMENT) return
             if (e == XmlPullParser.END_TAG && p.depth == depth) break
-            if (e == XmlPullParser.START_TAG && p.name == "display-name") {
-                readText(p)?.let { names.add(it) }
+            if (e != XmlPullParser.START_TAG) continue
+            when (p.name) {
+                "display-name" -> readText(p)?.let { names.add(it) }
+                "icon" -> {
+                    if (icon == null) icon = httpIcon(p)
+                    skip(p)
+                }
+                else -> skip(p)
             }
         }
         if (id.isNullOrEmpty()) return
@@ -59,6 +68,7 @@ class XmltvParser(
         val wanted = id in wantedIds || TextNorm.epgKey(id) in wantedNames || keys.any { it in wantedNames }
         if (!wanted) return
         keepIds.add(id)
+        if (icon != null && !channelIcons.containsKey(id)) channelIcons[id] = icon
         for (k in keys) if (!nameIndex.containsKey(k)) nameIndex[k] = id
         val idKey = TextNorm.epgKey(id)
         if (!nameIndex.containsKey(idKey)) nameIndex[idKey] = id
@@ -80,6 +90,7 @@ class XmltvParser(
         var title: String? = null
         var titleLangPreferred = false
         var desc: String? = null
+        var icon: String? = null
         val depth = p.depth
         while (true) {
             val e = p.next()
@@ -99,12 +110,20 @@ class XmltvParser(
                     val text = readText(p)
                     if (desc == null && text != null) desc = if (text.length > 400) text.substring(0, 400) + "…" else text
                 }
+                "icon" -> {
+                    if (icon == null) icon = httpIcon(p)
+                    skip(p)
+                }
                 else -> skip(p)
             }
         }
         val list = programmes.getOrPut(channel!!) { ArrayList(24) }
-        list.add(Programme(start, stop, title ?: "", desc))
+        list.add(Programme(start, stop, title ?: "", desc, icon))
     }
+
+    private fun httpIcon(p: XmlPullParser): String? =
+        p.getAttributeValue(null, "src")?.trim()
+            ?.takeIf { (it.startsWith("http://", true) || it.startsWith("https://", true)) && it.length <= 600 }
 
     /** Reads the text content of the current element and positions on its END_TAG. */
     private fun readText(p: XmlPullParser): String? {

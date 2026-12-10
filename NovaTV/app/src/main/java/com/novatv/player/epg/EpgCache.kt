@@ -24,6 +24,11 @@ class EpgCache(private val file: File) {
                 out.writeUTF(k)
                 out.writeUTF(v)
             }
+            out.writeInt(data.channelIcons.size)
+            for ((k, v) in data.channelIcons) {
+                out.writeUTF(k)
+                out.writeUTF(v.take(MAX_TEXT))
+            }
             out.writeInt(data.programmes.size)
             for ((id, list) in data.programmes) {
                 out.writeUTF(id)
@@ -33,6 +38,7 @@ class EpgCache(private val file: File) {
                     out.writeLong(p.stop)
                     out.writeUTF(p.title.take(MAX_TEXT))
                     out.writeUTF((p.description ?: "").take(MAX_TEXT))
+                    out.writeUTF((p.icon ?: "").take(MAX_TEXT))
                 }
             }
         }
@@ -50,6 +56,9 @@ class EpgCache(private val file: File) {
                 val nameCount = input.readInt()
                 val names = HashMap<String, String>(nameCount * 2)
                 repeat(nameCount) { names[input.readUTF()] = input.readUTF() }
+                val iconCount = input.readInt()
+                val icons = HashMap<String, String>(iconCount * 2)
+                repeat(iconCount) { icons[input.readUTF()] = input.readUTF() }
                 val chCount = input.readInt()
                 val programmes = HashMap<String, Array<Programme>>(chCount * 2)
                 repeat(chCount) {
@@ -61,11 +70,12 @@ class EpgCache(private val file: File) {
                         val stop = input.readLong()
                         val title = input.readUTF()
                         val desc = input.readUTF()
-                        if (stop >= dropBefore) list.add(Programme(start, stop, title, desc.ifEmpty { null }))
+                        val icon = input.readUTF()
+                        if (stop >= dropBefore) list.add(Programme(start, stop, title, desc.ifEmpty { null }, icon.ifEmpty { null }))
                     }
                     if (list.isNotEmpty()) programmes[id] = list.toTypedArray()
                 }
-                EpgData(programmes, names, updatedAt)
+                EpgData(programmes, names, updatedAt, icons)
             }
         } catch (_: Exception) {
             null
@@ -78,7 +88,7 @@ class EpgCache(private val file: File) {
 
     private companion object {
         const val MAGIC = 0x4E545645 // "NTVE"
-        const val VERSION = 1
+        const val VERSION = 2
         const val MAX_TEXT = 1000
     }
 }

@@ -11,8 +11,9 @@
     var KEEP_PAST = 2 * 3600000, KEEP_FUTURE = 36 * 3600000, MAX_AGE = 12 * 3600000;
     var MAX_DIRECT_CHARS = 12 * 1024 * 1024;
 
-    var data = { ch: {}, names: {}, updatedAt: 0 };
+    var data = { ch: {}, names: {}, icons: {}, updatedAt: 0 };
     var resolved = {};
+    var iconResolved = {};
     var status = { state: 'idle', message: '' };
     var running = false;
 
@@ -63,21 +64,38 @@
         return m ? m[1] : null;
     }
 
+    function iconUrl(xml) {
+        var m = /<icon\b([^>]*)\/?>/i.exec(xml), u;
+        if (!m) return '';
+        u = attr(m[1], 'src');
+        if (!u) return '';
+        u = decodeXml(u);
+        return (/^https?:\/\//i.test(u) && u.length <= 600) ? u : '';
+    }
+
+    function offsetMs() { return (NV.settings.get('epgOffsetMinutes') || 0) * 60000; }
+
+    function shift(p, off) {
+        if (!p) return null;
+        if (!off) return p;
+        return p.length > 4 ? [p[0] + off, p[1] + off, p[2], p[3], p[4]] : [p[0] + off, p[1] + off, p[2], p[3]];
+    }
+
     // ---------------------------------------------------------------- parsing
 
     /**
      * Incremental XMLTV scan. wanted = { ids: {lowercaseId: 1}, names: {epgKey: 1} }.
-     * Calls done(result) with { ch: {id: [[start, stop, title, desc]]}, names: {key: id} }.
+     * Calls done(result) with { ch: {id: [[start, stop, title, desc, icon?]]}, names: {key: id}, icons: {id: url} }.
      */
     function parseXmltv(text, wanted, done) {
         var now = NV.now(), from = now - KEEP_PAST, to = now + KEEP_FUTURE;
-        var keep = {}, sawChannels = false, out = { ch: {}, names: {} };
+        var keep = {}, sawChannels = false, out = { ch: {}, names: {}, icons: {} };
         var chRe = /<channel\b([^>]*)>([\s\S]*?)<\/channel>/g;
         var prRe = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/g;
         var nameRe = /<display-name[^>]*>([\s\S]*?)<\/display-name>/g;
 
         (function channelsStep() {
-            var m, id, nm, keys, i, ok, budget = 400;
+            var m, id, nm, keys, i, ok, ic, budget = 400;
             while (budget-- > 0 && (m = chRe.exec(text)) !== null) {
                 sawChannels = true;
                 id = (attr(m[1], 'id') || '').toLowerCase();
@@ -89,6 +107,8 @@
                 for (i = 0; !ok && i < keys.length; i++) if (keys[i] && wanted.names.hasOwnProperty(keys[i])) ok = true;
                 if (!ok) continue;
                 keep[id] = true;
+                ic = iconUrl(m[2]);
+                if (ic && !out.icons.hasOwnProperty(id)) out.icons[id] = ic;
                 for (i = 0; i < keys.length; i++) if (keys[i] && !out.names.hasOwnProperty(keys[i])) out.names[keys[i]] = id;
                 if (!out.names.hasOwnProperty(NV.epgKey(id))) out.names[NV.epgKey(id)] = id;
             }
@@ -97,7 +117,7 @@
         }());
 
         function programmesStep() {
-            var m, ch, start, stop, title, desc, t, budget = 300, list;
+            var m, ch, start, stop, title, desc, ic, t, budget = 300, list;
             while (budget-- > 0 && (m = prRe.exec(text)) !== null) {
                 ch = (attr(m[1], 'channel') || '').toLowerCase();
                 if (!(keep.hasOwnProperty(ch) || (!sawChannels && wanted.ids.hasOwnProperty(ch)))) continue;
@@ -110,8 +130,9 @@
                 t = /<desc[^>]*>([\s\S]*?)<\/desc>/.exec(m[2]);
                 desc = t ? decodeXml(t[1]) : '';
                 if (desc.length > 300) desc = desc.substring(0, 300) + '…';
+                ic = iconUrl(m[2]);
                 list = out.ch[ch] || (out.ch[ch] = []);
-                list.push([start, stop, title, desc]);
+                list.push(ic ? [start, stop, title, desc, ic] : [start, stop, title, desc]);
             }
             if (m !== null) { setTimeout(programmesStep, 0); return; }
             done(out);
@@ -160,10 +181,28 @@
     function publish(newData, persist) {
         var k;
         data = newData;
+        if (!data.icons) data.icons = {};
         resolved = {};
+        iconResolved = {};
         for (k in data.ch) if (data.ch.hasOwnProperty(k)) data.ch[k].sort(function (a, b) { return a[0] - b[0]; });
         if (persist && !NV.store.set('epg', data)) NV.log('EPG too large to cache; kept in memory only');
         NV.events.emit('epg');
+    }
+
+    function resolveIconId(ch) {
+        var icons = data.icons || {}, id = null, list, i, key;
+        if (iconResolved.hasOwnProperty(ch.key)) return iconResolved[ch.key];
+        if (ch.tvgId && icons.hasOwnProperty(ch.tvgId.toLowerCase())) id = ch.tvgId.toLowerCase();
+        if (!id) {
+            list = [ch.tvgId, ch.tvgName, ch.name];
+            for (i = 0; i < list.length && !id; i++) {
+                if (!list[i]) continue;
+                key = NV.epgKey(list[i]);
+                if (data.names.hasOwnProperty(key) && icons.hasOwnProperty(data.names[key])) id = data.names[key];
+            }
+        }
+        iconResolved[ch.key] = id;
+        return id;
     }
 
     function resolveId(ch) {
@@ -233,7 +272,7 @@
             running = true;
             setStatus('loading');
             wanted = wantedFrom(channels);
-            merged = { ch: {}, names: {}, updatedAt: NV.now() };
+            merged = { ch: {}, names: {}, icons: {}, updatedAt: NV.now() };
             (function next(i) {
                 var k, n;
                 if (i >= list.length) {
@@ -257,6 +296,7 @@
                         ok++;
                         for (k in res.ch) if (res.ch.hasOwnProperty(k) && !merged.ch[k]) merged.ch[k] = res.ch[k];
                         for (k in res.names) if (res.names.hasOwnProperty(k) && !merged.names[k]) merged.names[k] = res.names[k];
+                        for (k in res.icons) if (res.icons.hasOwnProperty(k) && !merged.icons[k]) merged.icons[k] = res.icons[k];
                     }
                     setTimeout(function () { next(i + 1); }, 50);
                 });
@@ -266,30 +306,38 @@
         clear: function () {
             NV.store.remove('epg');
             NV.store.remove('epgMeta');
-            publish({ ch: {}, names: {}, updatedAt: 0 }, false);
+            publish({ ch: {}, names: {}, icons: {}, updatedAt: 0 }, false);
         },
 
-        /** { now: [start, stop, title, desc] | null, next: ... } */
+        notifyChanged: function () { NV.events.emit('epg'); },
+
+        channelIcon: function (ch) {
+            var id = ch ? resolveIconId(ch) : null;
+            return id && data.icons[id] ? data.icons[id] : '';
+        },
+
+        /** { now: [start, stop, title, desc, icon?] | null, next: ... } */
         nowNext: function (ch, nowMs) {
-            var id = ch ? resolveId(ch) : null, list, lo, hi, mid, idx = -1, now = nowMs || NV.now();
+            var id = ch ? resolveId(ch) : null, list, lo, hi, mid, idx = -1, off = offsetMs(), query = (nowMs || NV.now()) - off;
             if (!id) return { now: null, next: null };
             list = data.ch[id];
             lo = 0; hi = list.length - 1;
             while (lo <= hi) {
                 mid = (lo + hi) >> 1;
-                if (list[mid][0] <= now) { idx = mid; lo = mid + 1; } else { hi = mid - 1; }
+                if (list[mid][0] <= query) { idx = mid; lo = mid + 1; } else { hi = mid - 1; }
             }
-            return { now: idx >= 0 && list[idx][1] > now ? list[idx] : null, next: list[idx + 1] || null };
+            return { now: idx >= 0 && list[idx][1] > query ? shift(list[idx], off) : null, next: shift(list[idx + 1] || null, off) };
         },
 
         upcoming: function (ch, max) {
-            var id = ch ? resolveId(ch) : null, now = NV.now();
+            var id = ch ? resolveId(ch) : null, off = offsetMs(), query = NV.now() - off;
             if (!id) return [];
-            return data.ch[id].filter(function (p) { return p[1] > now; }).slice(0, max || 30);
+            return data.ch[id].filter(function (p) { return p[1] > query; }).slice(0, max || 30).map(function (p) { return shift(p, off); });
         },
 
         // exposed for unit tests
         _parseTime: parseTime,
-        _parseXmltv: parseXmltv
+        _parseXmltv: parseXmltv,
+        _publish: publish
     };
 }(NV));

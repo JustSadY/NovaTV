@@ -68,4 +68,13 @@ class ManageLogicTest {
         val md = "## NovaTV 1.1.0\n\n### İndir\n- **Android TV:** `NovaTV.apk` ([sayfa](https://x.y))\n  * alt madde\n\n\n\nSon satır"
         assertEquals("NovaTV 1.1.0\n\nİndir\n• Android TV: NovaTV.apk (sayfa)\n  • alt madde\n\nSon satır", Versions.plainNotes(md))
     }
+
+    @Test
+    fun `xtream credentials build encoded M3U and XMLTV urls`() {
+        val u = XtreamUrls.build("tv.example.com:8080/", "a b", "p@ss", "ts")!!
+        assertEquals("http://tv.example.com:8080/get.php?username=a+b&password=p%40ss&type=m3u_plus&output=ts", u.playlistUrl)
+        assertEquals("http://tv.example.com:8080/xmltv.php?username=a+b&password=p%40ss", u.epgUrl)
+        assertEquals("tv.example.com", u.defaultName)
+        assertNull(XtreamUrls.build("", "u", "p"))
+    }
 }

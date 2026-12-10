@@ -46,7 +46,50 @@
             var out = [], aspects = ['Sığdır', 'Ekranı doldur', 'Yakınlaştır'];
             var qualities = ['Otomatik (TV uyumlu en iyi)', '720p\'ye kadar', '480p\'ye kadar', 'TV\'ye bırak'];
             var banners = [3, 5, 8, 10, 15], refresh = [0, 6, 12, 24, 48];
+            var offsets = [-720, -660, -600, -540, -480, -420, -360, -300, -240, -180, -150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150, 180, 240, 300, 360, 420, 480, 540, 600, 660, 720];
             function refreshLabel(h) { return h ? 'Açılışta, ' + h + ' saatte bir' : 'Kapalı'; }
+            function offsetLabel(m) {
+                var sign = m > 0 ? '+' : '-', abs = Math.abs(m), h = Math.floor(abs / 60), min = abs % 60;
+                if (!m) return '0 saat';
+                return sign + h + (min ? ':' + NV.pad2(min) : '') + ' saat';
+            }
+            function openHiddenGroups() {
+                var hg = NV.channels.hiddenGroups(), labels, i;
+                if (!hg.length) { NV.ui.osd('Gizlenen kategori yok'); return; }
+                labels = ['Tümünü geri getir (' + hg.length + ')'];
+                for (i = 0; i < hg.length; i++) labels.push(hg[i] || 'Diğer');
+                NV.dialog.options('Gizlenen kategoriler', labels, -1, function (pick) {
+                    if (pick === 0) { NV.channels.restoreAllHiddenGroups(); NV.ui.osd('Tüm kategoriler geri getirildi'); }
+                    else { NV.channels.setGroupHidden(hg[pick - 1], false); NV.ui.osd((hg[pick - 1] || 'Diğer') + ' geri getirildi'); }
+                    render();
+                });
+            }
+            function setNewPin() {
+                NV.dialog.input('Yeni 4 haneli PIN', '', { hint: '1234', numeric: true }, function (v) {
+                    if (!/^\d{4}$/.test(v)) { NV.ui.osd('PIN tam olarak 4 rakam olmalı.'); return; }
+                    NV.settings.set('parentalPin', v);
+                    NV.parental.clearSession();
+                    NV.ui.osd('Ebeveyn PIN kodu kaydedildi');
+                    render();
+                });
+            }
+            function openParentalMenu() {
+                if (!NV.parental.isEnabled()) { setNewPin(); return; }
+                NV.dialog.options('Ebeveyn kilidi (PIN)', [
+                    'Oturumu yeniden kilitle',
+                    'PIN kodunu değiştir',
+                    'Ebeveyn kilidini kapat'
+                ], 0, function (pick) {
+                    if (pick === 0) { NV.parental.clearSession(); NV.ui.osd('Kilitli kanallar yeniden kilitlendi'); }
+                    else if (pick === 1) NV.parental.verifyPin('Mevcut PIN', setNewPin);
+                    else NV.parental.verifyPin('Kilidi kapatmak için PIN', function () {
+                        NV.settings.set('parentalPin', '');
+                        NV.parental.clearSession();
+                        NV.ui.osd('Ebeveyn kilidi kapatıldı');
+                        render();
+                    });
+                });
+            }
 
             out.push({ header: true, title: 'AÇILIŞ' });
             out.push({ title: 'Açılışta son kanalı oynat', value: onOff(S('autoplayLast')), summary: 'Başlangıç ekranını atlar ve doğrudan tam ekran canlı yayını açar',
@@ -65,6 +108,14 @@
                 act: function () { choose('Görüntü oranı', aspects, S('aspectMode'), function (i) { NV.settings.set('aspectMode', i); }); } });
             out.push({ title: 'Yayın kalitesi', value: qualities[S('quality')] || qualities[0], summary: 'webOS 1.x en fazla 1080p30 / H.264 Level 4.1 çözer; uygun HLS katmanı otomatik seçilir',
                 act: function () { choose('Yayın kalitesi', qualities, S('quality'), function (i) { NV.settings.set('quality', i); }); } });
+            out.push({ title: 'Kanal görünümü', value: S('gridView') ? 'Izgara (kart)' : 'Liste', summary: 'Kanal ve kategori listelerinde görselli kart görünümü',
+                act: function () { NV.settings.set('gridView', !S('gridView')); render(); } });
+            out.push({ title: 'Çalışmayan kanalları atla', value: onOff(S('skipBroken')), summary: 'Yukarı / Aşağı ile gezerken açılmayan işaretli kanalları atlar',
+                act: function () { NV.settings.set('skipBroken', !S('skipBroken')); render(); } });
+            out.push({ title: 'Otomatik HTTPS → HTTP yedeği', value: onOff(S('httpFallback')), summary: 'Proxy kapalıyken açılmayan doğrudan HTTPS yayınlarını HTTP ile dener',
+                act: function () { NV.settings.set('httpFallback', !S('httpFallback')); render(); } });
+            out.push({ title: 'Aynı kanalları birleştir', value: onOff(S('dedupeChannels')), summary: 'Aynı adlı yinelenen kanalları tek satırda toplar; hata halinde yedek adrese geçer',
+                act: function () { NV.settings.set('dedupeChannels', !S('dedupeChannels')); NV.channels.rebuildNow(); render(); } });
 
             out.push({ header: true, title: 'TELEFONDAN YÖNETİM' });
             out.push({ title: 'Telefondan yönet', value: '', summary: 'QR kod ve PIN ile telefonu eşleştirin (yerel ağdaki NovaTV proxy\'si üzerinden)',
@@ -103,6 +154,8 @@
                 act: function () { choose('Kaynakları otomatik yenile', refresh.map(refreshLabel), refresh.indexOf(S('autoRefreshHours')), function (i) { NV.settings.set('autoRefreshHours', refresh[i]); }); } });
             out.push({ title: 'Genel EPG (XMLTV) adresi', value: S('epgUrl') || '—', summary: 'Birden fazla adres için virgül kullanın',
                 act: function () { NV.dialog.input('Genel EPG (XMLTV) adresi', S('epgUrl'), { hint: 'http://…/epg.xml' }, function (v) { NV.settings.set('epgUrl', v); render(); NV.epg.refresh(function () { render(); }); }); } });
+            out.push({ title: 'EPG saat kaydırma', value: offsetLabel(S('epgOffsetMinutes') || 0), summary: 'Yeniden indirmeden program saatlerini ileri/geri alır',
+                act: function () { choose('EPG saat kaydırma', offsets.map(offsetLabel), offsets.indexOf(S('epgOffsetMinutes') || 0), function (i) { NV.settings.set('epgOffsetMinutes', offsets[i]); NV.epg.notifyChanged(); }); } });
             out.push({ title: 'EPG\'yi şimdi güncelle', value: '', summary: epgStatus(),
                 act: function () {
                     NV.ui.osd('EPG güncelleniyor…');
@@ -118,6 +171,12 @@
                     if (!n) { NV.ui.osd('Gizlenen kanal yok'); return; }
                     NV.dialog.confirm('Gizlenen kanallar', n + ' gizli kanal yeniden listeye eklensin mi?', 'Evet', 'Hayır', function () { NV.channels.restoreAllHidden(); NV.ui.osd('Gizlenen kanallar geri getirildi'); render(); });
                 } });
+            out.push({ title: 'Gizlenen kategoriler', value: String(NV.channels.hiddenGroups().length), summary: 'Gizlenen kategorileri tek tek veya topluca geri getirir',
+                act: openHiddenGroups });
+            out.push({ title: 'Kategori sırasını sıfırla',
+                act: function () { NV.dialog.confirm('Kategori sırasını sıfırla', 'Özel kategori sıralaması sıfırlansın mı?', 'Evet', 'Hayır', function () { NV.channels.saveGroupOrder([]); NV.ui.osd('Kategori sırası sıfırlandı'); }); } });
+            out.push({ title: 'Ebeveyn kilidi (PIN)', value: NV.parental.isEnabled() ? 'Açık' : 'Kapalı', summary: 'Kanal ve kategori kilitlemek için yerel 4 haneli PIN',
+                act: openParentalMenu });
             out.push({ title: 'Kanal sıralamasını sıfırla',
                 act: function () { NV.dialog.confirm('Kanal sıralamasını sıfırla', 'Özel kanal sıralaması silinip kaynaktaki sıraya dönülsün mü?', 'Evet', 'Hayır', function () { NV.channels.resetOrder(); NV.ui.osd('Sıralama sıfırlandı'); }); } });
             out.push({ title: 'Son izlenenleri temizle', act: function () { NV.channels.clearRecents(); NV.ui.osd('Son izlenenler temizlendi'); } });

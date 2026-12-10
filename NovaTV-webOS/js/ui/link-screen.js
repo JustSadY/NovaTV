@@ -148,22 +148,63 @@
 
             // ---------------------------------------------------------- copy from another NovaTV
 
+            function runSourceImport(srcs, overwriteFiles) {
+                if (!srcs.length) { NV.ui.osd('O cihazda paylaşılacak kaynak yok.', 4000); return; }
+                NV.link.importList(srcs, function (item, k, n) {
+                    setStatus('Ekleniyor (' + (k + 1) + '/' + n + '): ' + item.name, true);
+                }, function (added, skipped, failed) {
+                    setStatus(devices.length + ' cihaz bulundu', false);
+                    NV.ui.osd(added + ' kaynak işlendi' + (skipped ? ', ' + skipped + ' atlandı' : '') + (failed.length ? '. Hata: ' + failed[0] : ''), 6000);
+                }, { overwriteFiles: overwriteFiles });
+            }
+
             function copyFrom(d) {
                 NV.dialog.input((d.info.name || d.host) + ' ekranındaki PIN', '', { numeric: true, hint: '0000' }, function (pin) {
                     if (!pin) return;
-                    setStatus('Kaynaklar alınıyor…', true);
-                    NV.link.fetchShared(d, pin, function (err, srcs) {
-                        var names;
-                        setStatus(devices.length + ' cihaz bulundu', false);
-                        if (err) { NV.ui.osd(err.message, 5000); return; }
-                        if (!srcs.length) { NV.ui.osd('O cihazda paylaşılacak kaynak yok.', 4000); return; }
-                        names = srcs.map(function (s) { return '• ' + s.name + (s.m3u ? ' (dosya)' : ''); }).join('\n');
-                        NV.dialog.confirm(srcs.length + ' kaynak bulundu', names + '\n\nHepsi bu TV\'ye eklensin mi? (Zaten ekli olanlar atlanır.)', 'Ekle', 'İptal', function () {
-                            NV.link.importList(srcs, function (item, k, n) {
-                                setStatus('Ekleniyor (' + (k + 1) + '/' + n + '): ' + item.name, true);
-                            }, function (added, skipped, failed) {
-                                setStatus(devices.length + ' cihaz bulundu', false);
-                                NV.ui.osd(added + ' kaynak eklendi' + (skipped ? ', ' + skipped + ' zaten vardı' : '') + (failed.length ? '. Hata: ' + failed[0] : ''), 6000);
+                    setStatus('Veriler alınıyor…', true);
+                    NV.link.fetchSync(d, pin, function (err, cfg) {
+                        var shareable, i, s, title;
+                        if (!err && cfg) {
+                            setStatus(devices.length + ' cihaz bulundu', false);
+                            shareable = [];
+                            for (i = 0; cfg.sources && i < cfg.sources.length; i++) {
+                                s = cfg.sources[i];
+                                if (s.ref !== 'b' && s.ref !== 'c' && (s.url || s.m3u)) shareable.push(s);
+                            }
+                            title = (cfg.device || d.info.name || d.host) + ' (' + shareable.length + ' kaynak)';
+                            NV.dialog.options(title, [
+                                'Tam eşitle (favoriler, sıra, dosyaları güncelle)',
+                                'Kaynakları ekle (dosyaları güncelle)',
+                                'Yalnızca yeni kaynakları ekle',
+                                'İptal'
+                            ], 0, function (pick) {
+                                if (pick === 0) {
+                                    setStatus('Tam eşitleme yapılıyor…', true);
+                                    NV.manage.importConfig(cfg, function (res) {
+                                        setStatus(devices.length + ' cihaz bulundu', false);
+                                        NV.ui.osd(res.ok ? res.message : res.error, 6000);
+                                    }, { overwriteFiles: true });
+                                } else if (pick === 1) {
+                                    runSourceImport(shareable, true);
+                                } else if (pick === 2) {
+                                    runSourceImport(shareable, false);
+                                }
+                            });
+                            return;
+                        }
+                        if (err && err.status !== 404) {
+                            setStatus(devices.length + ' cihaz bulundu', false);
+                            NV.ui.osd(err.message, 5000);
+                            return;
+                        }
+                        NV.link.fetchShared(d, pin, function (err2, srcs) {
+                            var names;
+                            setStatus(devices.length + ' cihaz bulundu', false);
+                            if (err2) { NV.ui.osd(err2.message, 5000); return; }
+                            if (!srcs.length) { NV.ui.osd('O cihazda paylaşılacak kaynak yok.', 4000); return; }
+                            names = srcs.map(function (x) { return '• ' + x.name + (x.m3u ? ' (dosya)' : ''); }).join('\n');
+                            NV.dialog.confirm(srcs.length + ' kaynak bulundu', names + '\n\nHepsi bu TV\'ye eklensin mi? (Aynı adlı dosyalar güncellenir.)', 'Ekle', 'İptal', function () {
+                                runSourceImport(srcs, true);
                             });
                         });
                     });

@@ -118,6 +118,31 @@ class Settings(context: Context) {
         get() = readTaught(K_CH_DOWN)
         set(v) = writeTaught(K_CH_DOWN, v)
 
+    /** True to show channels as a poster/logo grid instead of compact rows. */
+    var gridView: Boolean
+        get() = prefs.getBoolean(K_GRID_VIEW, false)
+        set(v) = prefs.edit().putBoolean(K_GRID_VIEW, v).apply()
+
+    /** True to collapse duplicate channel names (across sources) into one row with failover. */
+    var dedupeChannels: Boolean
+        get() = prefs.getBoolean(K_DEDUPE, false)
+        set(v) = prefs.edit().putBoolean(K_DEDUPE, v).apply()
+
+    /** True to skip channels marked broken when zapping with CH± / UP-DOWN. */
+    var skipBroken: Boolean
+        get() = prefs.getBoolean(K_SKIP_BROKEN, false)
+        set(v) = prefs.edit().putBoolean(K_SKIP_BROKEN, v).apply()
+
+    /** Global XMLTV display shift in minutes (applied at read time). */
+    var epgOffsetMinutes: Int
+        get() = prefs.getInt(K_EPG_OFFSET, 0)
+        set(v) = prefs.edit().putInt(K_EPG_OFFSET, v).apply()
+
+    /** 4-digit parental lock PIN (empty = disabled). */
+    var parentalPin: String
+        get() = prefs.getString(K_PARENTAL_PIN, "") ?: ""
+        set(v) = prefs.edit().putString(K_PARENTAL_PIN, v.trim()).apply()
+
     private fun readTaught(key: String): RemoteKeys.Taught? {
         val code = prefs.getInt("${key}_code", -1)
         return if (code < 0) null else RemoteKeys.Taught(code, prefs.getInt("${key}_scan", 0))
@@ -155,5 +180,10 @@ class Settings(context: Context) {
         const val K_UPD_SKIP = "update_skipped"
         const val K_CH_UP = "key_channel_up"
         const val K_CH_DOWN = "key_channel_down"
+        const val K_GRID_VIEW = "grid_view"
+        const val K_DEDUPE = "dedupe_channels"
+        const val K_SKIP_BROKEN = "skip_broken"
+        const val K_EPG_OFFSET = "epg_offset_minutes"
+        const val K_PARENTAL_PIN = "parental_pin"
     }
 }

@@ -1,9 +1,12 @@
 package com.novatv.player.ui.home.sections
 
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.novatv.player.AppGraph
 import com.novatv.player.R
@@ -11,7 +14,10 @@ import com.novatv.player.data.ChannelSnapshot
 import com.novatv.player.data.GroupInfo
 import com.novatv.player.ui.common.ChannelAdapter
 import com.novatv.player.ui.common.FocusUtils
+import com.novatv.player.ui.common.ParentalLock
 import com.novatv.player.ui.common.StableIds
+import com.novatv.player.ui.common.TvDialog
+import com.novatv.player.ui.common.TvLayoutManager
 import com.novatv.player.ui.home.ChannelActions
 import com.novatv.player.ui.home.MainActivity
 import com.novatv.player.ui.player.ChannelPanel
@@ -44,6 +50,7 @@ class CategoriesSection(host: MainActivity) : Section(host, R.layout.section_cat
             showChannels()
             if (channelAdapter.itemCount > 0) FocusUtils.focusPosition(channelList, 0)
         },
+        onOptions = { g -> showGroupOptions(g) },
     )
 
     private val channelAdapter = ChannelAdapter(
@@ -54,7 +61,7 @@ class CategoriesSection(host: MainActivity) : Section(host, R.layout.section_cat
 
     init {
         FocusUtils.setupList(groupList)
-        FocusUtils.setupList(channelList)
+        applyLayoutMode(force = true)
         groupList.adapter = groupAdapter
         channelList.adapter = channelAdapter
         rightEdgeViews.add(channelList)
@@ -69,6 +76,50 @@ class CategoriesSection(host: MainActivity) : Section(host, R.layout.section_cat
             launch { repo.broken.collect { channelAdapter.updateMarks(repo.favorites.value.toSet(), it) } }
             launch { epg.version.collect { channelAdapter.notifyItemRangeChanged(0, channelAdapter.itemCount) } }
         }
+    }
+
+    override fun onShow() {
+        applyLayoutMode(force = false)
+        groupAdapter.notifyDataSetChanged()
+    }
+
+    private fun applyLayoutMode(force: Boolean) {
+        val grid = AppGraph.settings.gridView
+        if (!force && channelAdapter.gridMode == grid && channelList.layoutManager != null) return
+        channelAdapter.gridMode = grid
+        channelList.itemAnimator = null
+        channelList.setHasFixedSize(true)
+        channelList.setItemViewCacheSize(if (grid) 12 else 6)
+        channelList.layoutManager = if (grid) GridLayoutManager(host, 3) else TvLayoutManager(host, RecyclerView.VERTICAL)
+        channelList.recycledViewPool.clear()
+        channelList.adapter = channelAdapter
+    }
+
+    private fun showGroupOptions(g: GroupInfo) {
+        val label = g.name.ifBlank { string(R.string.group_uncategorized) }
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        labels.add(string(R.string.opt_move_up)); actions.add { host.lifecycleScope.launch { repo.moveGroup(g.name, -1) } }
+        labels.add(string(R.string.opt_move_down)); actions.add { host.lifecycleScope.launch { repo.moveGroup(g.name, +1) } }
+        labels.add(string(R.string.opt_hide_group)); actions.add {
+            host.lifecycleScope.launch {
+                repo.setGroupHidden(g.name, true)
+                host.osd.show(string(R.string.group_hidden, label))
+            }
+        }
+        if (AppGraph.settings.parentalPin.isNotEmpty()) {
+            val locked = repo.isGroupLocked(g.name)
+            labels.add(string(if (locked) R.string.opt_unlock else R.string.opt_lock))
+            actions.add {
+                ParentalLock.verifyPin(host, string(R.string.parental_pin_title), { host.osd.show(it, 3_500) }) {
+                    host.lifecycleScope.launch {
+                        repo.setGroupLocked(g.name, !locked)
+                        host.osd.show(string(if (locked) R.string.parental_unlocked else R.string.parental_locked, label))
+                    }
+                }
+            }
+        }
+        TvDialog.options(host, label, labels) { i -> actions[i]() }
     }
 
     override fun focusContent(): Boolean {
@@ -102,6 +153,7 @@ class CategoriesSection(host: MainActivity) : Section(host, R.layout.section_cat
     private class GroupAdapter(
         private val onFocus: (GroupInfo) -> Unit,
         private val onClick: (GroupInfo) -> Unit,
+        private val onOptions: (GroupInfo) -> Unit,
     ) : RecyclerView.Adapter<GroupAdapter.Holder>() {
         private var items: List<GroupInfo> = emptyList()
         var selected: String? = null
@@ -126,7 +178,9 @@ class CategoriesSection(host: MainActivity) : Section(host, R.layout.section_cat
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val g = items[position]
-            holder.name.text = g.name.ifBlank { holder.itemView.context.getString(R.string.group_uncategorized) }
+            val title = g.name.ifBlank { holder.itemView.context.getString(R.string.group_uncategorized) }
+            val locked = AppGraph.settings.parentalPin.isNotEmpty() && AppGraph.channels.isGroupLocked(g.name)
+            holder.name.text = if (locked) "🔒 $title" else title
             holder.count.text = g.count.toString()
             holder.itemView.isActivated = g.name == selected
         }
@@ -147,6 +201,19 @@ class CategoriesSection(host: MainActivity) : Section(host, R.layout.section_cat
                 v.setOnClickListener {
                     val p = bindingAdapterPosition
                     if (p != RecyclerView.NO_POSITION) onClick(items[p])
+                }
+                v.setOnLongClickListener {
+                    val p = bindingAdapterPosition
+                    if (p != RecyclerView.NO_POSITION) { onOptions(items[p]); true } else false
+                }
+                v.setOnKeyListener { _, keyCode, event ->
+                    if (keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
+                        val p = bindingAdapterPosition
+                        if (p != RecyclerView.NO_POSITION) onOptions(items[p])
+                        true
+                    } else {
+                        keyCode == KeyEvent.KEYCODE_MENU
+                    }
                 }
                 v.setOnFocusChangeListener { view, has ->
                     FocusUtils.animateFocus(view, has, 1.02f)

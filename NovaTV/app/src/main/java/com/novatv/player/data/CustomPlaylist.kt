@@ -77,3 +77,27 @@ object ConfigSync {
 
     fun toKey(ref: Ref, idByRef: Map<String, Long>): String? = idByRef[ref.source]?.let { "$it${ref.rest}" }
 }
+
+/** Converts Xtream Codes credentials into standard M3U+ and XMLTV URLs. */
+object XtreamUrls {
+    data class PairUrls(val playlistUrl: String, val epgUrl: String, val defaultName: String)
+
+    fun build(rawServer: String, rawUser: String, rawPass: String, output: String = "ts"): PairUrls? {
+        var server = rawServer.trim().trimEnd('/')
+        val user = rawUser.trim()
+        val pass = rawPass.trim()
+        if (server.isEmpty() || user.isEmpty() || pass.isEmpty()) return null
+        if (!(server.startsWith("http://", true) || server.startsWith("https://", true))) {
+            server = "http://$server"
+        }
+        val host = server.substringAfter("://").substringBefore('/').trim()
+        if (host.isEmpty()) return null
+        val eu = java.net.URLEncoder.encode(user, "UTF-8")
+        val ep = java.net.URLEncoder.encode(pass, "UTF-8")
+        return PairUrls(
+            playlistUrl = "$server/get.php?username=$eu&password=$ep&type=m3u_plus&output=$output",
+            epgUrl = "$server/xmltv.php?username=$eu&password=$ep",
+            defaultName = host.substringBefore(':'),
+        )
+    }
+}

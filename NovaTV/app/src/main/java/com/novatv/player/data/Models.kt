@@ -129,16 +129,24 @@ class ChannelSnapshot(
     val loaded: Boolean,
     /** Channels the user hid (removed from the list without deleting their playlist). */
     val hidden: List<Channel> = emptyList(),
+    /** Visible categories in display order (custom order first, then first appearance). */
+    orderedGroups: List<GroupInfo>? = null,
+    /** Hidden categories that still contain at least one channel. */
+    val hiddenGroups: Set<String> = emptySet(),
+    /** All channels grouped by normalized searchKey for automatic failover across sources. */
+    private val alternatesBySearch: Map<String, List<Channel>> = emptyMap(),
 ) {
     private val indexByKey: HashMap<String, Int> = HashMap<String, Int>(channels.size * 2).also { map ->
         channels.forEachIndexed { i, c -> map[c.key] = i }
     }
 
-    /** Groups in order of first appearance. */
+    /** Visible groups in display order. */
     val groups: List<GroupInfo> by lazy {
-        val counts = LinkedHashMap<String, Int>()
-        for (c in channels) counts[c.group] = (counts[c.group] ?: 0) + 1
-        counts.map { (name, count) -> GroupInfo(name, count) }
+        orderedGroups ?: run {
+            val counts = LinkedHashMap<String, Int>()
+            for (c in channels) counts[c.group] = (counts[c.group] ?: 0) + 1
+            counts.map { (name, count) -> GroupInfo(name, count) }
+        }
     }
 
     private val byGroup: Map<String, List<Channel>> by lazy { channels.groupBy { it.group } }
@@ -156,6 +164,10 @@ class ChannelSnapshot(
     fun ofSource(sourceId: Long): List<Channel> = channels.filter { it.sourceId == sourceId }
 
     fun source(id: Long): PlaylistSource? = sources.firstOrNull { it.id == id }
+
+    /** Alternative streams matching [channel]'s normalized name with a different URL. */
+    fun alternatesOf(channel: Channel): List<Channel> =
+        (alternatesBySearch[channel.searchKey] ?: emptyList()).filter { it.url != channel.url }
 
     companion object {
         val EMPTY = ChannelSnapshot(emptyList(), emptyList(), loaded = false)

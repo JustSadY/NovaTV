@@ -4,6 +4,7 @@ import androidx.lifecycle.lifecycleScope
 import com.novatv.player.AppGraph
 import com.novatv.player.R
 import com.novatv.player.data.Channel
+import com.novatv.player.ui.common.ParentalLock
 import com.novatv.player.ui.common.TvDialog
 import kotlinx.coroutines.launch
 
@@ -28,6 +29,18 @@ object ChannelActions {
             labels.add(e.label); actions.add(e.action)
         }
         labels.add(host.getString(R.string.opt_move_to_number)); actions.add { askMoveToNumber(host, ch) }
+        if (AppGraph.settings.parentalPin.isNotEmpty()) {
+            val locked = repo.isKeyExplicitlyLocked(ch.key)
+            labels.add(host.getString(if (locked) R.string.opt_unlock else R.string.opt_lock))
+            actions.add {
+                ParentalLock.verifyPin(host, host.getString(R.string.parental_pin_title), { host.osd.show(it, 3_500) }) {
+                    host.lifecycleScope.launch {
+                        repo.setChannelLocked(ch.key, !locked)
+                        host.osd.show(host.getString(if (locked) R.string.parental_unlocked else R.string.parental_locked, ch.name))
+                    }
+                }
+            }
+        }
         val custom = repo.snapshot.value.source(ch.sourceId)?.isCustom == true
         labels.add(host.getString(if (custom) R.string.opt_delete_channel else R.string.opt_hide_channel))
         actions.add { confirmRemove(host, ch, custom) }

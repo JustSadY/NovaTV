@@ -23,7 +23,7 @@ import okhttp3.Request
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 object LogoLoader {
-    private const val MAX_DIMENSION = 220
+    private const val MAX_DIMENSION = 360
     private const val MAX_BYTES = 1_500_000
 
     private lateinit var clientProvider: () -> OkHttpClient
@@ -45,31 +45,85 @@ object LogoLoader {
     }
 
     fun load(view: ImageView, url: String?, fallbackText: String) {
+        load(view, url, fallbackText, fallbackUrl = null, onState = null)
+    }
+
+    /**
+     * Loads [url]; if missing or failing and [fallbackUrl] is supplied, retries with [fallbackUrl].
+     * [onState] receives `(loadedPrimary, loadedAny)` so grid/poster views can switch scaleType.
+     */
+    fun load(
+        view: ImageView,
+        url: String?,
+        fallbackText: String,
+        fallbackUrl: String? = null,
+        onState: ((Boolean, Boolean) -> Unit)? = null,
+    ) {
         cancel(view)
-        val clean = url?.trim()
-        view.setTag(R.id.tag_logo_url, clean)
-        if (clean.isNullOrEmpty() || !(clean.startsWith("http://") || clean.startsWith("https://"))) {
+        val primary = validHttp(url)
+        val secondary = validHttp(fallbackUrl)?.takeIf { it != primary }
+        val tag = "${primary.orEmpty()}|${secondary.orEmpty()}"
+        view.setTag(R.id.tag_logo_url, tag)
+        if (primary == null && secondary == null) {
             view.setImageDrawable(InitialsDrawable(fallbackText))
+            onState?.invoke(false, false)
             return
         }
-        memory.get(clean)?.let {
-            view.setImageBitmap(it)
-            return
+        primary?.let { p ->
+            memory.get(p)?.let {
+                view.setImageBitmap(it)
+                onState?.invoke(true, true)
+                return
+            }
+        }
+        if (primary == null && secondary != null) {
+            memory.get(secondary)?.let {
+                view.setImageBitmap(it)
+                onState?.invoke(false, true)
+                return
+            }
         }
         view.setImageDrawable(InitialsDrawable(fallbackText))
-        val failedAt = failed.get(clean)
-        if (failedAt != null && System.currentTimeMillis() - failedAt < 10 * 60_000L) return
+        onState?.invoke(false, false)
+        val now = System.currentTimeMillis()
+        val tryPrimary = primary != null && !recentlyFailed(primary, now)
+        val trySecondary = secondary != null && !recentlyFailed(secondary, now)
+        if (!tryPrimary && !trySecondary) return
 
         val job = scope.launch {
-            val bitmap = withContext(io) { fetch(clean) }
-            if (bitmap != null) {
-                memory.put(clean, bitmap)
-                if (view.getTag(R.id.tag_logo_url) == clean) view.setImageBitmap(bitmap)
-            } else {
-                failed.put(clean, System.currentTimeMillis())
+            if (tryPrimary && primary != null) {
+                val bmp = withContext(io) { fetch(primary) }
+                if (bmp != null) {
+                    memory.put(primary, bmp)
+                    if (view.getTag(R.id.tag_logo_url) == tag) {
+                        view.setImageBitmap(bmp)
+                        onState?.invoke(true, true)
+                    }
+                    return@launch
+                }
+                failed.put(primary, System.currentTimeMillis())
+            }
+            if (trySecondary && secondary != null) {
+                val bmp = memory.get(secondary) ?: withContext(io) { fetch(secondary) }?.also { memory.put(secondary, it) }
+                if (bmp != null) {
+                    if (view.getTag(R.id.tag_logo_url) == tag) {
+                        view.setImageBitmap(bmp)
+                        onState?.invoke(false, true)
+                    }
+                    return@launch
+                }
+                failed.put(secondary, System.currentTimeMillis())
             }
         }
         view.setTag(R.id.tag_logo_job, job)
+    }
+
+    private fun validHttp(url: String?): String? =
+        url?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+
+    private fun recentlyFailed(url: String, now: Long): Boolean {
+        val at = failed.get(url)
+        return at != null && now - at < 10 * 60_000L
     }
 
     /** Shows a local resource, cancelling any pending remote load for this view. */

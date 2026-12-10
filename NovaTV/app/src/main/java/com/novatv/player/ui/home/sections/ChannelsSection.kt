@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.novatv.player.AppGraph
 import com.novatv.player.R
@@ -20,6 +21,7 @@ import com.novatv.player.data.ChannelSnapshot
 import com.novatv.player.ui.common.ChannelAdapter
 import com.novatv.player.ui.common.FocusUtils
 import com.novatv.player.ui.common.TvDialog
+import com.novatv.player.ui.common.TvLayoutManager
 import com.novatv.player.ui.home.ChannelActions
 import com.novatv.player.ui.home.MainActivity
 import com.novatv.player.ui.player.ChannelPanel
@@ -38,6 +40,7 @@ class ChannelsSection(host: MainActivity, private val mode: Mode) : Section(host
 
     private val title: TextView = view.findViewById(R.id.list_title)
     private val count: TextView = view.findViewById(R.id.list_count)
+    private val viewToggle: TextView = view.findViewById(R.id.list_view_toggle)
     private val action: TextView = view.findViewById(R.id.list_action)
     private val filters: View = view.findViewById(R.id.list_filters)
     private val search: EditText = view.findViewById(R.id.list_search)
@@ -64,9 +67,14 @@ class ChannelsSection(host: MainActivity, private val mode: Mode) : Section(host
     )
 
     init {
-        FocusUtils.setupList(list)
+        applyLayoutMode(force = true)
         list.adapter = adapter
         rightEdgeViews.add(list)
+        FocusUtils.applyFocusZoom(viewToggle)
+        viewToggle.setOnClickListener {
+            AppGraph.settings.gridView = !AppGraph.settings.gridView
+            applyLayoutMode(force = true)
+        }
         title.text = string(
             when (mode) {
                 Mode.ALL -> R.string.nav_all
@@ -104,7 +112,23 @@ class ChannelsSection(host: MainActivity, private val mode: Mode) : Section(host
     }
 
     override fun onShow() {
+        applyLayoutMode(force = false)
         if (movingKey == null) refresh()
+    }
+
+    private fun applyLayoutMode(force: Boolean) {
+        val grid = AppGraph.settings.gridView
+        viewToggle.text = string(if (grid) R.string.view_list else R.string.view_grid)
+        if (!force && adapter.gridMode == grid && list.layoutManager != null) return
+        val keep = lastFocusedKey
+        adapter.gridMode = grid
+        list.itemAnimator = null
+        list.setHasFixedSize(true)
+        list.setItemViewCacheSize(if (grid) 12 else 6)
+        list.layoutManager = if (grid) GridLayoutManager(host, GRID_SPAN) else TvLayoutManager(host, RecyclerView.VERTICAL)
+        list.recycledViewPool.clear()
+        list.adapter = adapter
+        if (keep != null) list.post { if (list.hasFocus()) FocusUtils.focusPosition(list, adapter.indexOf(keep).coerceAtLeast(0)) }
     }
 
     override fun focusContent(): Boolean {
@@ -258,35 +282,43 @@ class ChannelsSection(host: MainActivity, private val mode: Mode) : Section(host
     override fun onKey(event: KeyEvent): Boolean {
         val key = movingKey
         if (key == null) {
-            // UP from the first row goes to the search box (not the source button beside it).
-            if (mode == Mode.ALL && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && list.hasFocus()) {
+            // UP from the first row goes to the search box (or the view toggle on fav/recents).
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && list.hasFocus()) {
                 val focused = list.focusedChild
-                if (focused != null && list.getChildAdapterPosition(focused) == 0) {
-                    if (event.action == KeyEvent.ACTION_DOWN) search.requestFocus()
+                val topCount = if (adapter.gridMode) GRID_SPAN else 1
+                if (focused != null && list.getChildAdapterPosition(focused) in 0 until topCount) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (mode == Mode.ALL) search.requestFocus() else viewToggle.requestFocus()
+                    }
                     return true
                 }
             }
             return super.onKey(event)
         }
         val down = event.action == KeyEvent.ACTION_DOWN
+        val span = if (adapter.gridMode) GRID_SPAN else 1
         when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (!adapter.gridMode && (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) return true
                 if (down) {
                     val from = adapter.indexOf(key)
-                    val step = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1
-                    else if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1
-                    else if (event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP) -10 else 10
+                    val step = when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> -span
+                        KeyEvent.KEYCODE_DPAD_DOWN -> span
+                        KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                        KeyEvent.KEYCODE_CHANNEL_UP -> -10
+                        else -> 10
+                    }
                     val to = (from + step).coerceIn(0, adapter.itemCount - 1)
                     if (from >= 0 && to != from) {
-                        if (kotlin.math.abs(step) == 1) {
-                            adapter.move(from, to)
-                        } else {
-                            var cur = from
-                            while (cur != to) {
-                                val nxt = cur + if (to > cur) 1 else -1
-                                adapter.move(cur, nxt)
-                                cur = nxt
-                            }
+                        var cur = from
+                        while (cur != to) {
+                            val nxt = cur + if (to > cur) 1 else -1
+                            adapter.move(cur, nxt)
+                            cur = nxt
                         }
                         FocusUtils.focusPosition(list, to)
                     }
@@ -297,7 +329,6 @@ class ChannelsSection(host: MainActivity, private val mode: Mode) : Section(host
                 if (event.action == KeyEvent.ACTION_UP) commitMove()
                 return true
             }
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> return true
         }
         return false
     }
@@ -331,5 +362,9 @@ class ChannelsSection(host: MainActivity, private val mode: Mode) : Section(host
         hint.text = string(R.string.list_hint_all)
         hint.setTextColor(ContextCompat.getColor(host, R.color.text_tertiary))
         FocusUtils.focusPosition(list, adapter.indexOf(key).coerceAtLeast(0))
+    }
+
+    private companion object {
+        const val GRID_SPAN = 4
     }
 }

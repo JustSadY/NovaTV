@@ -22,25 +22,39 @@
     var refreshing = {};      // sourceId -> true while loading
     var hidden = {};          // channel key -> true (hidden from the list)
     var renamed = {};         // channel key -> name shown instead of the playlist's
+    var hiddenGroups = {};    // group title -> true
+    var groupOrder = [];      // preferred category display order
+    var lockedGroups = {};    // group title -> true
+    var lockedChannels = {};  // channel key -> true
+    var aspects = {};         // channel key -> 0 | 1 | 2
     var CUSTOM_NAME = 'Kendi kanallarım';
     var URL_RE = /^(https?|rtsp|udp):\/\/\S+$/i;
     var snapshot = makeSnapshot([], false);
 
-    function makeSnapshot(channels, loaded, hiddenList) {
-        var byKey = {}, groups = [], byGroup = {}, i, c;
+    function makeSnapshot(channels, loaded, hiddenList, hiddenGroupList, alternates) {
+        var byKey = {}, groups = [], byGroup = {}, gIdx = {}, gPos = {}, i, c, alt = alternates || {};
         for (i = 0; i < channels.length; i++) {
             c = channels[i];
             byKey[c.key] = i;
             if (!byGroup[c.group]) {
                 byGroup[c.group] = [];
+                gPos[c.group] = groups.length;
                 groups.push(c.group);
             }
             byGroup[c.group].push(c);
+        }
+        if (groupOrder.length && groups.length > 1) {
+            for (i = 0; i < groupOrder.length; i++) gIdx[groupOrder[i]] = i;
+            groups.sort(function (a, b) {
+                var ia = gIdx.hasOwnProperty(a) ? gIdx[a] : 1e9, ib = gIdx.hasOwnProperty(b) ? gIdx[b] : 1e9;
+                return ia !== ib ? ia - ib : gPos[a] - gPos[b];
+            });
         }
         return {
             channels: channels,
             loaded: loaded,
             hidden: hiddenList || [],
+            hiddenGroups: hiddenGroupList || [],
             groups: groups,
             byGroup: byGroup,
             sources: sources,
@@ -48,6 +62,12 @@
             byKey: function (key) { var ix = this.indexOf(key); return ix >= 0 ? channels[ix] : null; },
             byNumber: function (n) { return channels[n - 1] || null; },
             inGroup: function (g) { return byGroup[g] || []; },
+            alternatesOf: function (ch) {
+                var list = ch && alt.hasOwnProperty(ch.searchKey) ? alt[ch.searchKey] : null, out = [], k;
+                if (!list) return out;
+                for (k = 0; k < list.length; k++) if (list[k].url !== ch.url) out.push(list[k]);
+                return out;
+            },
             source: function (id) { return findSource(id); }
         };
     }
@@ -69,8 +89,15 @@
     function persistSources() { S.set('sources', sources); }
 
     function persistEdits() {
-        if (!Object.keys(hidden).length && !Object.keys(renamed).length) S.remove('edits');
-        else S.set('edits', { hidden: Object.keys(hidden), renamed: renamed });
+        var hk = Object.keys(hidden), hg = Object.keys(hiddenGroups), lg = Object.keys(lockedGroups), lc = Object.keys(lockedChannels);
+        if (!hk.length && !Object.keys(renamed).length && !hg.length && !groupOrder.length && !lg.length && !lc.length && !Object.keys(aspects).length) {
+            S.remove('edits');
+        } else {
+            S.set('edits', {
+                hidden: hk, renamed: renamed, hiddenGroups: hg, groupOrder: groupOrder,
+                lockedGroups: lg, lockedChannels: lc, aspects: aspects
+            });
+        }
     }
 
     function customSource() {
@@ -131,6 +158,8 @@
         persistLists();
         delete hidden[key];
         delete renamed[key];
+        delete lockedChannels[key];
+        delete aspects[key];
         persistEdits();
         if (order.indexOf(key) >= 0) {
             order = order.filter(function (k) { return k !== key; });
@@ -146,6 +175,8 @@
         persistLists();
         if (renamed.hasOwnProperty(oldKey)) { renamed[newKey] = renamed[oldKey]; delete renamed[oldKey]; }
         if (hidden[oldKey]) { delete hidden[oldKey]; hidden[newKey] = true; }
+        if (lockedChannels[oldKey]) { delete lockedChannels[oldKey]; lockedChannels[newKey] = true; }
+        if (aspects.hasOwnProperty(oldKey)) { aspects[newKey] = aspects[oldKey]; delete aspects[oldKey]; }
         persistEdits();
         if (order.indexOf(oldKey) >= 0) { order = swap(order); S.set('order', order); }
     }
@@ -268,12 +299,13 @@
     // ---------------------------------------------------------------- snapshot
 
     function rebuild() {
-        var enabled = [], names = {}, combined = [], hiddenList = [], i, j, s, list, idx, multi = {}, first = {}, numbered = [], c, shown;
+        var enabled = [], names = {}, proxyById = {}, combined = [], hiddenList = [], i, j, s, list, idx, multi = {}, first = {}, alternates = {}, seenSearch = {}, dedupe = !!NV.settings.get('dedupeChannels'), numbered = [], c, shown, item;
         for (i = 0; i < sources.length; i++) {
             s = sources[i];
             if (!s.enabled) continue;
             enabled.push(s);
             names[s.id] = s.name;
+            proxyById[s.id] = !!s.useProxy;
             list = base[s.id];
             for (j = 0; list && j < list.length; j++) {
                 c = list[j];
@@ -286,7 +318,7 @@
                     shown.tvgName = c.tvgName || c.name;
                 }
                 if (hidden[c.key]) hiddenList.push({ key: c.key, name: shown.name, group: c.group, sourceName: s.name });
-                else combined.push(shown);
+                else if (!hiddenGroups.hasOwnProperty(c.group)) combined.push(shown);
             }
         }
         if (order.length) {
@@ -307,16 +339,23 @@
         }
         for (i = 0; i < combined.length; i++) {
             c = combined[i];
-            numbered.push({
+            item = {
                 key: c.key, sourceId: c.sourceId, name: c.name, url: c.url, logo: c.logo, group: c.group,
                 tvgId: c.tvgId, tvgName: c.tvgName, searchKey: c.searchKey,
-                number: i + 1,
+                number: numbered.length + 1,
                 sourceName: names[c.sourceId] || '',
                 multi: !!multi[c.searchKey],
-                proxy: !!(findSource(c.sourceId) || {}).useProxy
-            });
+                proxy: !!proxyById[c.sourceId]
+            };
+            if (!alternates.hasOwnProperty(c.searchKey)) alternates[c.searchKey] = [];
+            alternates[c.searchKey].push(item);
+            if (dedupe && c.searchKey) {
+                if (seenSearch.hasOwnProperty(c.searchKey)) continue;
+                seenSearch[c.searchKey] = true;
+            }
+            numbered.push(item);
         }
-        snapshot = makeSnapshot(numbered, true, hiddenList);
+        snapshot = makeSnapshot(numbered, true, hiddenList, Object.keys(hiddenGroups), alternates);
         NV.events.emit('channels', snapshot);
     }
 
@@ -354,6 +393,14 @@
             hidden = {};
             for (i = 0; edits.hidden && i < edits.hidden.length; i++) hidden[edits.hidden[i]] = true;
             renamed = edits.renamed || {};
+            hiddenGroups = {};
+            for (i = 0; edits.hiddenGroups && i < edits.hiddenGroups.length; i++) hiddenGroups[edits.hiddenGroups[i]] = true;
+            groupOrder = Array.isArray(edits.groupOrder) ? edits.groupOrder.slice() : [];
+            lockedGroups = {};
+            for (i = 0; edits.lockedGroups && i < edits.lockedGroups.length; i++) lockedGroups[edits.lockedGroups[i]] = true;
+            lockedChannels = {};
+            for (i = 0; edits.lockedChannels && i < edits.lockedChannels.length; i++) lockedChannels[edits.lockedChannels[i]] = true;
+            aspects = edits.aspects && typeof edits.aspects === 'object' ? NV.copy(edits.aspects) : {};
 
             if (!sources.length && !NV.settings.get('builtinSeeded')) {
                 NV.settings.set('builtinSeeded', true);
@@ -488,7 +535,7 @@
         },
 
         deleteSource: function (id) {
-            var prefix = id + "|", k, src = findSource(id);
+            var prefix = id + '|', k, src = findSource(id);
             sources = sources.filter(function (s) { return s.id !== id; });
             delete base[id];
             S.remove('ch.' + id);
@@ -498,6 +545,8 @@
             persistLists();
             for (k in hidden) if (hidden.hasOwnProperty(k) && NV.startsWith(k, prefix)) delete hidden[k];
             for (k in renamed) if (renamed.hasOwnProperty(k) && NV.startsWith(k, prefix)) delete renamed[k];
+            for (k in lockedChannels) if (lockedChannels.hasOwnProperty(k) && NV.startsWith(k, prefix)) delete lockedChannels[k];
+            for (k in aspects) if (aspects.hasOwnProperty(k) && NV.startsWith(k, prefix)) delete aspects[k];
             persistEdits();
             if (src && src.custom) S.remove('custom');
             persistSources();
@@ -655,6 +704,83 @@
             rebuild();
         },
 
-        setFavorite: function (key, on) { if (this.isFavorite(key) !== !!on) this.toggleFavorite(key); }
+        setFavorite: function (key, on) { if (this.isFavorite(key) !== !!on) this.toggleFavorite(key); },
+
+        // ------------------------------------------------------------ groups, locks & aspect
+
+        hiddenGroups: function () { return Object.keys(hiddenGroups); },
+        setGroupHidden: function (g, hide) {
+            var name = String(g === undefined || g === null ? '' : g);
+            if (hide) hiddenGroups[name] = true; else delete hiddenGroups[name];
+            persistEdits();
+            rebuild();
+        },
+        hideGroups: function (list) {
+            var i, name;
+            for (i = 0; list && i < list.length; i++) {
+                name = String(list[i] === undefined || list[i] === null ? '' : list[i]);
+                hiddenGroups[name] = true;
+            }
+            persistEdits();
+            rebuild();
+        },
+        restoreAllHiddenGroups: function () { hiddenGroups = {}; persistEdits(); rebuild(); },
+
+        groupOrder: function () { return groupOrder.slice(); },
+        moveGroup: function (g, delta) {
+            var list = snapshot.groups.slice(), i = list.indexOf(g), j = i + delta;
+            if (i < 0 || j < 0 || j >= list.length) return false;
+            list.splice(j, 0, list.splice(i, 1)[0]);
+            groupOrder = list;
+            persistEdits();
+            rebuild();
+            return true;
+        },
+        saveGroupOrder: function (list) {
+            var out = [], seen = {}, i, g;
+            for (i = 0; list && i < list.length; i++) {
+                g = String(list[i] === undefined || list[i] === null ? '' : list[i]);
+                if (!seen.hasOwnProperty(g)) { seen[g] = true; out.push(g); }
+            }
+            groupOrder = out;
+            persistEdits();
+            rebuild();
+        },
+
+        lockedGroups: function () { return Object.keys(lockedGroups); },
+        lockedChannels: function () { return Object.keys(lockedChannels); },
+        isGroupLocked: function (g) { return lockedGroups.hasOwnProperty(g || ''); },
+        isChannelLocked: function (ch) { return !!ch && (lockedChannels.hasOwnProperty(ch.key) || lockedGroups.hasOwnProperty(ch.group || '')); },
+        isKeyExplicitlyLocked: function (key) { return lockedChannels.hasOwnProperty(key); },
+        setGroupLocked: function (g, on) {
+            var name = String(g === undefined || g === null ? '' : g);
+            if (on) lockedGroups[name] = true; else delete lockedGroups[name];
+            persistEdits();
+            NV.events.emit('lists');
+            NV.events.emit('channels', snapshot);
+        },
+        setChannelLocked: function (key, on) {
+            if (on) lockedChannels[key] = true; else delete lockedChannels[key];
+            persistEdits();
+            NV.events.emit('lists');
+            NV.events.emit('channels', snapshot);
+        },
+        addLocks: function (groups, keys) {
+            var i;
+            for (i = 0; groups && i < groups.length; i++) lockedGroups[String(groups[i] === undefined || groups[i] === null ? '' : groups[i])] = true;
+            for (i = 0; keys && i < keys.length; i++) if (keys[i]) lockedChannels[keys[i]] = true;
+            persistEdits();
+            NV.events.emit('lists');
+            NV.events.emit('channels', snapshot);
+        },
+
+        channelAspect: function (key) { return aspects.hasOwnProperty(key) ? aspects[key] : null; },
+        setChannelAspect: function (key, mode) {
+            if (mode === null || mode === undefined || mode < 0) delete aspects[key];
+            else aspects[key] = mode;
+            persistEdits();
+        },
+
+        rebuildNow: function () { rebuild(); }
     };
 }(NV));

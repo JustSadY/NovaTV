@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import com.novatv.player.AppGraph
 import com.novatv.player.R
 import com.novatv.player.data.PlaylistSource
+import com.novatv.player.data.XtreamUrls
 import com.novatv.player.ui.common.FocusUtils
 import com.novatv.player.ui.common.TvDialog
 import kotlinx.coroutines.async
@@ -37,8 +38,13 @@ class SourceEditActivity : ComponentActivity() {
     private lateinit var uaInput: EditText
     private lateinit var typeUrl: TextView
     private lateinit var typeFile: TextView
+    private lateinit var typeXtream: TextView
     private lateinit var urlGroup: View
     private lateinit var fileGroup: View
+    private lateinit var xtreamGroup: View
+    private lateinit var xtServerInput: EditText
+    private lateinit var xtUserInput: EditText
+    private lateinit var xtPassInput: EditText
     private lateinit var filePathView: TextView
     private lateinit var saveButton: TextView
     private lateinit var cancelButton: TextView
@@ -77,8 +83,13 @@ class SourceEditActivity : ComponentActivity() {
         uaInput = findViewById(R.id.se_ua)
         typeUrl = findViewById(R.id.se_type_url)
         typeFile = findViewById(R.id.se_type_file)
+        typeXtream = findViewById(R.id.se_type_xtream)
         urlGroup = findViewById(R.id.se_url_group)
         fileGroup = findViewById(R.id.se_file_group)
+        xtreamGroup = findViewById(R.id.se_xtream_group)
+        xtServerInput = findViewById(R.id.se_xt_server)
+        xtUserInput = findViewById(R.id.se_xt_user)
+        xtPassInput = findViewById(R.id.se_xt_pass)
         filePathView = findViewById(R.id.se_file_path)
         saveButton = findViewById(R.id.se_save)
         cancelButton = findViewById(R.id.se_cancel)
@@ -86,11 +97,12 @@ class SourceEditActivity : ComponentActivity() {
         progress = findViewById(R.id.se_progress)
         status = findViewById(R.id.se_status)
 
-        listOf(typeUrl, typeFile, saveButton, cancelButton, deleteButton, findViewById(R.id.se_pick)).forEach {
+        listOf(typeUrl, typeFile, typeXtream, saveButton, cancelButton, deleteButton, findViewById(R.id.se_pick)).forEach {
             FocusUtils.applyFocusZoom(it)
         }
         typeUrl.setOnClickListener { setType(PlaylistSource.TYPE_URL) }
         typeFile.setOnClickListener { setType(PlaylistSource.TYPE_FILE) }
+        typeXtream.setOnClickListener { setType(TYPE_XTREAM) }
         findViewById<View>(R.id.se_type_phone).apply {
             FocusUtils.applyFocusZoom(this)
             setOnClickListener {
@@ -158,8 +170,10 @@ class SourceEditActivity : ComponentActivity() {
         type = t
         typeUrl.isSelected = t == PlaylistSource.TYPE_URL
         typeFile.isSelected = t == PlaylistSource.TYPE_FILE
+        typeXtream.isSelected = t == TYPE_XTREAM
         urlGroup.visibility = if (t == PlaylistSource.TYPE_URL) View.VISIBLE else View.GONE
         fileGroup.visibility = if (t == PlaylistSource.TYPE_FILE) View.VISIBLE else View.GONE
+        xtreamGroup.visibility = if (t == TYPE_XTREAM) View.VISIBLE else View.GONE
     }
 
     private fun setFile(location: String) {
@@ -238,7 +252,21 @@ class SourceEditActivity : ComponentActivity() {
     private fun save() {
         if (busy) return
         val location: String
-        if (type == PlaylistSource.TYPE_URL) {
+        var resolvedType = type
+        var resolvedEpg = epgInput.text.toString().trim()
+        var xtDefaultName: String? = null
+        if (type == TYPE_XTREAM) {
+            val xt = XtreamUrls.build(xtServerInput.text.toString(), xtUserInput.text.toString(), xtPassInput.text.toString(), "ts")
+            if (xt == null) {
+                status.text = getString(R.string.xtream_err)
+                xtServerInput.requestFocus()
+                return
+            }
+            resolvedType = PlaylistSource.TYPE_URL
+            location = xt.playlistUrl
+            if (resolvedEpg.isEmpty()) resolvedEpg = xt.epgUrl
+            xtDefaultName = xt.defaultName
+        } else if (type == PlaylistSource.TYPE_URL) {
             location = urlInput.text.toString().trim()
             if (!(location.startsWith("http://", true) || location.startsWith("https://", true)) || location.length < 12) {
                 status.text = getString(R.string.source_err_url)
@@ -253,7 +281,7 @@ class SourceEditActivity : ComponentActivity() {
             }
         }
         val name = nameInput.text.toString().trim().ifEmpty {
-            if (type == PlaylistSource.TYPE_URL) {
+            xtDefaultName ?: if (resolvedType == PlaylistSource.TYPE_URL) {
                 Uri.parse(location).host ?: getString(R.string.source_default_name)
             } else {
                 getString(R.string.source_default_name)
@@ -263,9 +291,9 @@ class SourceEditActivity : ComponentActivity() {
         val draft = PlaylistSource(
             id = e?.id ?: 0L,
             name = name,
-            type = type,
+            type = resolvedType,
             location = location,
-            epgUrl = epgInput.text.toString().trim(),
+            epgUrl = resolvedEpg,
             userAgent = uaInput.text.toString().trim(),
             enabled = e?.enabled ?: true,
             lastUpdated = e?.lastUpdated ?: 0L,
@@ -329,5 +357,6 @@ class SourceEditActivity : ComponentActivity() {
         const val EXTRA_SOURCE_ID = "source_id"
         const val EXTRA_URL = "url"
         const val EXTRA_NAME = "name"
+        private const val TYPE_XTREAM = 2
     }
 }

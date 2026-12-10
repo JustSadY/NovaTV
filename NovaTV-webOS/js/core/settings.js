@@ -17,7 +17,13 @@
         manageEnabled: false,    // "Uzaktan yönetim": poll the LAN proxy for commands from a paired phone
         manageTvId: '',          // this TV's id at the proxy (random, created once)
         manageSecret: '',        // shared secret between this TV and the proxy (random, created once)
-        deviceName: ''           // name shown in the phone panel (default "LG webOS TV")
+        deviceName: '',          // name shown in the phone panel (default "LG webOS TV")
+        gridView: false,         // show channel lists as poster/logo cards
+        dedupeChannels: false,   // collapse channels sharing the same normalised name
+        skipBroken: false,       // skip channels marked as broken when zapping
+        httpFallback: true,      // retry direct https:// streams over http:// when TLS/network fails
+        epgOffsetMinutes: 0,     // read-time shift applied to XMLTV programme times (-720..720)
+        parentalPin: ''          // local 4-digit PIN (empty = parental lock off)
     };
 
     var data = NV.extend(NV.copy(DEFAULTS), NV.store.get('settings', {}) || {});

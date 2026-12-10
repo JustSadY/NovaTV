@@ -10,6 +10,15 @@
 
     // ---------------------------------------------------------------- logos
 
+    function proxyImgUrl(url) {
+        var src = url || '';
+        // Images on https hosts may fail on a 2014 TV (certificate store); route them via the proxy if set.
+        if (src && NV.startsWith(src, 'https://') && NV.http.hasProxy()) src = NV.http.viaProxy(src, 'fetch');
+        return src;
+    }
+
+    NV.ui.proxyImgUrl = proxyImgUrl;
+
     /** Shows a channel logo in a plate, falling back to coloured initials (same as Android). */
     NV.ui.bindLogo = function (plate, url, name) {
         var img = plate._img, ini = plate._ini, src;
@@ -29,9 +38,7 @@
         }
         ini.textContent = NV.initials(name);
         ini.style.backgroundColor = NV.colorFor(name);
-        src = url || '';
-        // Logos on https hosts may fail on a 2014 TV (certificate store); route them via the proxy if set.
-        if (src && NV.startsWith(src, 'https://') && NV.http.hasProxy()) src = NV.http.viaProxy(src, 'fetch');
+        src = proxyImgUrl(url);
         if (!src) {
             img.removeAttribute('src');
             img.style.display = 'none';
@@ -44,6 +51,75 @@
             img.style.display = 'none';
             ini.style.display = '';
             img.src = src;
+        }
+    };
+
+    /** Shows an XMLTV programme poster when available, falling back to channel logo then coloured initials. */
+    NV.ui.bindCardMedia = function (plate, posterUrl, logoUrl, name) {
+        var poster = plate._poster, logo = plate._logo, ini = plate._ini;
+        var pSrc = proxyImgUrl(posterUrl), lSrc = proxyImgUrl(logoUrl), key = pSrc + '\n' + lSrc;
+        function showLogo() {
+            poster.style.display = 'none';
+            if (plate._lSrc) {
+                logo.style.display = '';
+                if (logo.getAttribute('src') !== plate._lSrc) {
+                    logo.style.display = 'none';
+                    ini.style.display = '';
+                    logo.src = plate._lSrc;
+                } else if (logo.complete && logo.naturalWidth > 0) {
+                    ini.style.display = 'none';
+                }
+            } else {
+                logo.style.display = 'none';
+                ini.style.display = '';
+            }
+        }
+        if (!poster) {
+            poster = plate._poster = NV.el('img', 'poster-img');
+            logo = plate._logo = NV.el('img', 'logo-img grid-logo-img');
+            ini = plate._ini = NV.el('span', 'logo-initials grid-initials');
+            poster.style.display = 'none';
+            logo.style.display = 'none';
+            poster.onload = function () {
+                if (plate._pSrc && poster.naturalWidth > 0) {
+                    logo.style.display = 'none';
+                    ini.style.display = 'none';
+                    poster.style.display = '';
+                } else {
+                    showLogo();
+                }
+            };
+            poster.onerror = showLogo;
+            logo.onload = function () {
+                if (plate._lSrc && poster.style.display === 'none') {
+                    ini.style.display = 'none';
+                    logo.style.display = '';
+                }
+            };
+            logo.onerror = function () {
+                logo.style.display = 'none';
+                if (poster.style.display === 'none') ini.style.display = '';
+            };
+            plate.appendChild(poster);
+            plate.appendChild(logo);
+            plate.appendChild(ini);
+        }
+        ini.textContent = NV.initials(name);
+        ini.style.backgroundColor = NV.colorFor(name);
+        if (plate._mediaKey === key) return;
+        plate._mediaKey = key;
+        plate._pSrc = pSrc;
+        plate._lSrc = lSrc;
+        poster.style.display = 'none';
+        logo.style.display = 'none';
+        ini.style.display = '';
+        if (!lSrc) logo.removeAttribute('src');
+        if (pSrc) {
+            poster.src = pSrc;
+            if (lSrc) logo.src = lSrc;
+        } else {
+            poster.removeAttribute('src');
+            showLogo();
         }
     };
 
@@ -155,6 +231,130 @@
 
     NV.ui.VirtualList = VirtualList;
 
+    // ---------------------------------------------------------------- virtual grid
+
+    /**
+     * Row-virtualised card grid using absolute coordinates (WebKit 537 compatible, no CSS grid/flex).
+     * opts: { cols, visibleRows, rowHeight, colWidth, colGap, create(), render(el, item, index), onFocus(item, index) }
+     */
+    function VirtualGrid(container, opts) {
+        var r, c, cell;
+        this.el = container;
+        this.opts = opts;
+        this.cols = opts.cols || 4;
+        this.items = [];
+        this.index = 0;
+        this.firstRow = 0;
+        this.active = false;
+        this.cellEls = [];
+        container.classList.add('vlist');
+        for (r = 0; r < opts.visibleRows; r++) {
+            for (c = 0; c < this.cols; c++) {
+                cell = opts.create();
+                cell.style.top = (r * opts.rowHeight) + 'px';
+                cell.style.left = (c * (opts.colWidth + (opts.colGap || 0))) + 'px';
+                cell.style.width = opts.colWidth + 'px';
+                cell.style.display = 'none';
+                container.appendChild(cell);
+                this.cellEls.push(cell);
+            }
+        }
+    }
+
+    VirtualGrid.prototype.setItems = function (items, focusIndex) {
+        this.items = items || [];
+        this.index = Math.max(0, Math.min(focusIndex === undefined ? this.index : focusIndex, this.items.length - 1));
+        this._clampFirst();
+        this.draw(true);
+    };
+
+    VirtualGrid.prototype.current = function () { return this.items[this.index] || null; };
+
+    VirtualGrid.prototype.setActive = function (active) {
+        this.active = !!active;
+        this.draw(false);
+        if (this.active && this.opts.onFocus && this.current()) this.opts.onFocus(this.current(), this.index);
+    };
+
+    VirtualGrid.prototype.move = function (dr, dc) {
+        var n = this.items.length, cols = this.cols, row, col, target;
+        if (!n) return false;
+        row = Math.floor(this.index / cols);
+        col = this.index % cols;
+        if (dc) {
+            if (col + dc < 0 || col + dc >= cols) return false;
+            target = this.index + dc;
+            if (target >= n) return false;
+            this.setIndex(target);
+            return true;
+        }
+        if (dr) {
+            target = (row + dr) * cols + col;
+            if (row + dr < 0) return false;
+            if (row + dr >= Math.ceil(n / cols)) return false;
+            if (target >= n) target = n - 1;
+            if (target === this.index) return false;
+            this.setIndex(target);
+            return true;
+        }
+        return false;
+    };
+
+    VirtualGrid.prototype.movePage = function (rowDelta) {
+        var n = this.items.length, target;
+        if (!n) return false;
+        target = Math.max(0, Math.min(n - 1, this.index + rowDelta * this.cols));
+        if (target === this.index) return false;
+        this.setIndex(target);
+        return true;
+    };
+
+    VirtualGrid.prototype.setIndex = function (i) {
+        if (!this.items.length) return;
+        this.index = Math.max(0, Math.min(this.items.length - 1, i));
+        this._clampFirst();
+        this.draw(false);
+        if (this.opts.onFocus) this.opts.onFocus(this.current(), this.index);
+    };
+
+    VirtualGrid.prototype._clampFirst = function () {
+        var vis = this.opts.visibleRows, totalRows = Math.ceil(this.items.length / this.cols), curRow = Math.floor(this.index / this.cols);
+        if (curRow < this.firstRow) this.firstRow = curRow;
+        if (curRow > this.firstRow + vis - 1) this.firstRow = curRow - vis + 1;
+        this.firstRow = Math.max(0, Math.min(this.firstRow, Math.max(0, totalRows - vis)));
+    };
+
+    VirtualGrid.prototype.draw = function (force) {
+        var slot, i, cell, item, start = this.firstRow * this.cols;
+        for (slot = 0; slot < this.cellEls.length; slot++) {
+            cell = this.cellEls[slot];
+            i = start + slot;
+            item = this.items[i];
+            if (item === undefined) {
+                cell.style.display = 'none';
+                cell._item = undefined;
+                continue;
+            }
+            cell.style.display = '';
+            if (force || cell._item !== item || cell._i !== i) {
+                this.opts.render(cell, item, i);
+                cell._item = item;
+                cell._i = i;
+            }
+            if (this.active && i === this.index) cell.classList.add('focused'); else cell.classList.remove('focused');
+        }
+    };
+
+    VirtualGrid.prototype.refresh = function () { this.draw(true); };
+
+    VirtualGrid.prototype.indexWhere = function (fn) {
+        var i;
+        for (i = 0; i < this.items.length; i++) if (fn(this.items[i])) return i;
+        return -1;
+    };
+
+    NV.ui.VirtualGrid = VirtualGrid;
+
     // ---------------------------------------------------------------- channel rows
 
     var ICON = 'assets/icons/';
@@ -180,17 +380,54 @@
         var nn, now;
         opts = opts || {};
         row._num.textContent = String(opts.numberByPosition ? index + 1 : ch.number);
-        row._name.textContent = ch.name;
+        row._name.textContent = (NV.channels.isChannelLocked(ch) ? '🔒 ' : '') + ch.name;
         nn = NV.epg.nowNext(ch);
         now = nn.now;
         row._sub.textContent = now && now[2] ? '▶ ' + now[2] : (ch.group || 'Diğer');
-        NV.ui.bindLogo(row._plate, ch.logo, ch.name);
+        NV.ui.bindLogo(row._plate, ch.logo || NV.epg.channelIcon(ch), ch.name);
         row._src.textContent = ch.sourceName;
         row._src.style.display = ch.multi ? '' : 'none';
         row._broken.style.display = NV.channels.isBroken(ch.key) ? '' : 'none';
         row._fav.style.display = NV.channels.isFavorite(ch.key) ? '' : 'none';
         if (ch.key === opts.playingKey || ch.key === opts.movingKey) row.classList.add('activated');
         else row.classList.remove('activated');
+    };
+
+    NV.ui.createChannelCard = function () {
+        var card = NV.el('div', 'row grid-card');
+        card._media = card.appendChild(NV.el('div', 'grid-media'));
+        card._plate = card._media.appendChild(NV.el('div', 'grid-plate'));
+        card._num = card._media.appendChild(NV.el('span', 'grid-num'));
+        card._icons = card._media.appendChild(NV.el('div', 'grid-icons'));
+        card._broken = card._icons.appendChild(NV.el('img', 'ch-icon'));
+        card._broken.src = ICON + 'warning.svg';
+        card._fav = card._icons.appendChild(NV.el('img', 'ch-icon'));
+        card._fav.src = ICON + 'star_filled.svg';
+        card._prog = card._media.appendChild(NV.el('div', 'grid-prog'));
+        card._progFill = card._prog.appendChild(NV.el('div', 'grid-prog-fill'));
+        card._name = card.appendChild(NV.el('div', 'grid-name'));
+        card._sub = card.appendChild(NV.el('div', 'grid-sub'));
+        return card;
+    };
+
+    NV.ui.renderChannelCard = function (card, ch, index, opts) {
+        var nn = NV.epg.nowNext(ch), now = nn.now, pct;
+        opts = opts || {};
+        card._num.textContent = String(opts.numberByPosition ? index + 1 : ch.number);
+        card._name.textContent = (NV.channels.isChannelLocked(ch) ? '🔒 ' : '') + ch.name;
+        card._sub.textContent = now && now[2] ? now[2] : (ch.group || 'Diğer');
+        NV.ui.bindCardMedia(card._plate, now && now[4] ? now[4] : '', ch.logo || NV.epg.channelIcon(ch), ch.name);
+        if (now && now[1] > now[0]) {
+            pct = Math.max(0, Math.min(100, Math.round((NV.now() - now[0]) * 100 / (now[1] - now[0]))));
+            card._progFill.style.width = pct + '%';
+            card._prog.style.display = '';
+        } else {
+            card._prog.style.display = 'none';
+        }
+        card._broken.style.display = NV.channels.isBroken(ch.key) ? '' : 'none';
+        card._fav.style.display = NV.channels.isFavorite(ch.key) ? '' : 'none';
+        if (ch.key === opts.playingKey || ch.key === opts.movingKey) card.classList.add('activated');
+        else card.classList.remove('activated');
     };
 
     // ---------------------------------------------------------------- simple text rows

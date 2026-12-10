@@ -23,7 +23,9 @@ import com.novatv.player.BuildConfig
 import com.novatv.player.R
 import com.novatv.player.core.TimeFmt
 import com.novatv.player.data.Channel
+import com.novatv.player.link.ManageApi
 import com.novatv.player.ui.common.Osd
+import com.novatv.player.ui.common.ParentalLock
 import com.novatv.player.ui.common.SidebarLayout
 import com.novatv.player.ui.home.sections.CategoriesSection
 import com.novatv.player.ui.home.sections.ChannelsSection
@@ -113,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 }
                 launch { AppGraph.channels.events.collect { osd.show(it, 4_000) } }
                 launch { AppGraph.link.manage.events.collect { osd.show(it, 4_000) } }
+                launch { AppGraph.link.manage.remote.collect { handleRemote(it) } }
             }
         }
 
@@ -239,8 +242,26 @@ class MainActivity : ComponentActivity() {
         else -> LiveSection(this)
     }
 
+    private fun handleRemote(cmd: ManageApi.RemoteCommand) {
+        when (cmd) {
+            is ManageApi.RemoteCommand.Play -> {
+                val ch = AppGraph.channels.snapshot.value.byKey(cmd.key) ?: return
+                play(ch)
+            }
+            is ManageApi.RemoteCommand.Step -> {
+                val snap = AppGraph.channels.snapshot.value
+                val key = AppGraph.settings.lastChannel?.key ?: snap.channels.firstOrNull()?.key ?: return
+                val ch = snap.byKey(key)
+                if (ch != null) play(ch) else startActivity(PlayerActivity.intent(this, key))
+            }
+            else -> Unit
+        }
+    }
+
     fun play(channel: Channel, group: String = ChannelPanel.GROUP_ALL) {
-        startActivity(PlayerActivity.intent(this, channel.key, group))
+        ParentalLock.guard(this, channel, { osd.show(it, 3_500) }) {
+            startActivity(PlayerActivity.intent(this, channel.key, group))
+        }
     }
 
     fun openPlayerWithList() {

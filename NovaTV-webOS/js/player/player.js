@@ -9,7 +9,19 @@
 (function (NV) {
     'use strict';
 
-    var FAST_RETRIES = 4, SLOW_RETRY_MS = 15000, STALL_MS = 15000;
+    var FAST_RETRIES = 4, SLOW_RETRY_MS = 15000, STALL_MS = 15000, MAX_HTTP_FB = 500;
+
+    function httpFbMap() { return NV.store.get('httpFb', {}) || {}; }
+    function rememberHttpFb(origHttps) {
+        var map = httpFbMap(), keys = Object.keys(map), i;
+        if (map[origHttps]) return;
+        if (keys.length >= MAX_HTTP_FB) {
+            for (i = 0; i <= keys.length - MAX_HTTP_FB; i++) delete map[keys[i]];
+        }
+        map[origHttps] = 1;
+        NV.store.set('httpFb', map);
+    }
+    function toHttp(url) { return 'http://' + url.substring(8); }
 
     function Player(video, listener) {
         var self = this;
@@ -27,6 +39,8 @@
         this.variant = null;
         this.srcUrl = '';
         this.variantCache = {};
+        this.triedHttpFallback = false;
+        this.activeOrigHttps = '';
 
         function on(name, fn) { video.addEventListener(name, fn, false); }
         on('playing', function () { self._progress(true); });
@@ -51,6 +65,8 @@
         this._clearRetry();
         this.channel = channel;
         this.attempts = 0;
+        this.triedHttpFallback = false;
+        this.activeOrigHttps = '';
         this._start();
     };
 
@@ -59,6 +75,8 @@
         if (!this.channel) return;
         this._clearRetry();
         this.attempts = 0;
+        this.triedHttpFallback = false;
+        this.activeOrigHttps = '';
         this._start();
     };
 
@@ -78,15 +96,68 @@
     };
 
     Player.prototype.togglePause = function () {
+        var v, sk = null, cur, canResume = false;
         if (!this.channel) return;
         if (this.paused) {
-            // Live: restart at the live edge instead of resuming an old position.
-            this.retryNow();
+            v = this.video;
+            cur = v.currentTime || 0;
+            try { sk = v.seekable; } catch (e) { sk = null; }
+            if (sk && sk.length > 0 && cur >= sk.start(0) && cur <= sk.end(sk.length - 1)) canResume = true;
+            if (canResume) {
+                this.paused = false;
+                this.wantPlaying = true;
+                this.lastProgress = NV.now();
+                try { v.play(); } catch (e2) { this.retryNow(); }
+            } else {
+                this.retryNow();
+            }
         } else {
             this.paused = true;
             this.wantPlaying = false;
-            try { this.video.pause(); } catch (e) { /* ignore */ }
+            try { this.video.pause(); } catch (e3) { /* ignore */ }
         }
+    };
+
+    Player.prototype.seekBy = function (deltaSec) {
+        var v = this.video, sk = null, start, end, target;
+        if (!this.channel) return false;
+        try { sk = v.seekable; } catch (e) { return false; }
+        if (!sk || sk.length === 0) return false;
+        start = sk.start(0);
+        end = sk.end(sk.length - 1);
+        if (!isFinite(start) || !isFinite(end) || end - start < 2) return false;
+        target = Math.max(start, Math.min(end - 1, (v.currentTime || end) + deltaSec));
+        try { v.currentTime = target; this.lastProgress = NV.now(); return true; } catch (e2) { return false; }
+    };
+
+    Player.prototype.jumpToLive = function () {
+        var v = this.video, sk = null, end;
+        if (!this.channel) return false;
+        try { sk = v.seekable; } catch (e) { sk = null; }
+        if (sk && sk.length > 0) {
+            end = sk.end(sk.length - 1);
+            if (isFinite(end)) {
+                try {
+                    v.currentTime = Math.max(sk.start(0), end - 1);
+                    if (this.paused) { this.paused = false; this.wantPlaying = true; v.play(); }
+                    this.lastProgress = NV.now();
+                    return true;
+                } catch (e2) { /* restart stream below */ }
+            }
+        }
+        this.retryNow();
+        return true;
+    };
+
+    Player.prototype.liveOffsetSec = function () {
+        var v = this.video, sk = null, end, diff;
+        if (!this.channel) return 0;
+        try { sk = v.seekable; } catch (e) { return 0; }
+        if (!sk || sk.length === 0) return 0;
+        end = sk.end(sk.length - 1);
+        if (!isFinite(end) || !isFinite(v.currentTime)) return 0;
+        diff = Math.round(end - v.currentTime);
+        return diff > 3 ? diff : 0;
     };
 
     Player.prototype.isPaused = function () { return this.paused; };
@@ -134,7 +205,18 @@
 
     Player.prototype._start = function () {
         var self = this, ch = this.channel, token = ++this.token, mode = NV.settings.get('quality'), url = ch.url;
-        var cacheKey = url + '|' + mode, cached = this.variantCache[cacheKey];
+        var cacheKey, cached;
+        if (!this._useProxy() && NV.settings.get('httpFallback') && NV.startsWith(url, 'https://')) {
+            this.activeOrigHttps = url;
+            if (this.triedHttpFallback || httpFbMap()[url]) {
+                this.triedHttpFallback = true;
+                url = toHttp(url);
+            }
+        } else {
+            this.activeOrigHttps = '';
+        }
+        cacheKey = url + '|' + mode;
+        cached = this.variantCache[cacheKey];
         this.started = false;
         this.wantPlaying = true;
         this.paused = false;
@@ -190,6 +272,7 @@
             this.attempts = 0;
             if (!this.started) {
                 this.started = true;
+                if (this.triedHttpFallback && this.activeOrigHttps) rememberHttpFb(this.activeOrigHttps);
                 this.listener.onStarted(this.channel);
             }
         }
@@ -217,6 +300,11 @@
                 if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
                     self.attempts = FAST_RETRIES; // straight to slow background retries
                     self._scheduleRetry(NV.http.describe(status), true);
+                } else if ((code === 2 || (code === 4 && status === 0)) && !self._useProxy() &&
+                    NV.settings.get('httpFallback') && !self.triedHttpFallback &&
+                    self.activeOrigHttps && NV.startsWith(url, 'https://')) {
+                    self.triedHttpFallback = true;
+                    self._start();
                 } else if (status >= 200 && status < 300 && code === 4) {
                     self._fatal('Yayın biçimi bu TV tarafından desteklenmiyor (HLS v3, MPEG-TS/MP4 içinde H.264 gerekir).');
                 } else {

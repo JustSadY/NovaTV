@@ -371,6 +371,104 @@ test('manage: exportConfig and importConfig round-trip local file sources and fa
     assert.strictEqual(r.message, 'Eşitlendi: 0 kaynak alındı');
 });
 
+test('m3u: xtreamUrls encodes credentials and adds scheme', function () {
+    var xt = NV.m3u.xtreamUrls('tv.example:8080/', 'a b', 'p&w');
+    assert.ok(xt);
+    assert.strictEqual(xt.playlistUrl, 'http://tv.example:8080/get.php?username=a%20b&password=p%26w&type=m3u_plus&output=m3u8');
+    assert.strictEqual(xt.epgUrl, 'http://tv.example:8080/xmltv.php?username=a%20b&password=p%26w');
+    assert.strictEqual(xt.defaultName, 'tv.example:8080');
+    assert.strictEqual(NV.m3u.xtreamUrls('', 'u', 'p'), null);
+});
+
+test('epg: parses channel and programme icon urls and applies epgOffsetMinutes at read time', function (done) {
+    var now = NV.now();
+    function fmt(ms) {
+        var d = new Date(ms);
+        return d.getUTCFullYear() + NV.pad2(d.getUTCMonth() + 1) + NV.pad2(d.getUTCDate()) +
+            NV.pad2(d.getUTCHours()) + NV.pad2(d.getUTCMinutes()) + NV.pad2(d.getUTCSeconds()) + ' +0000';
+    }
+    var xml = '<tv><channel id="c1"><display-name>Kanal 1</display-name><icon src="https://img.example/logo.png?a=1&amp;b=2"/></channel>' +
+        '<programme start="' + fmt(now - 600000) + '" stop="' + fmt(now + 600000) + '" channel="c1">' +
+        '<title>Haberler</title><icon src="https://img.example/show.jpg"/></programme></tv>';
+    NV.epg._parseXmltv(xml, { ids: { c1: 1 }, names: { kanal1: 1 } }, function (res) {
+        var ch = { key: '1|kanal 1|', tvgId: 'c1', tvgName: '', name: 'Kanal 1' }, nn, nnShift;
+        assert.strictEqual(res.icons.c1, 'https://img.example/logo.png?a=1&b=2');
+        assert.strictEqual(res.ch.c1[0][4], 'https://img.example/show.jpg');
+        NV.settings.set('epgOffsetMinutes', 0);
+        NV.epg._publish(res, false);
+        assert.strictEqual(NV.epg.channelIcon(ch), 'https://img.example/logo.png?a=1&b=2');
+        nn = NV.epg.nowNext(ch, now);
+        assert.strictEqual(nn.now[2], 'Haberler');
+        assert.strictEqual(nn.now[4], 'https://img.example/show.jpg');
+        NV.settings.set('epgOffsetMinutes', 60);
+        nnShift = NV.epg.nowNext(ch, now + 3600000);
+        assert.ok(nnShift.now && nnShift.now[2] === 'Haberler');
+        assert.strictEqual(nnShift.now[0], nn.now[0] + 3600000);
+        NV.settings.set('epgOffsetMinutes', 0);
+        done();
+    });
+});
+
+test('channels & manage: groups, dedupe, alternates, locks, aspect, overwriteFiles and remote event', function () {
+    var m1 = '#EXTM3U\n#EXTINF:-1 group-title="Haber",TRT Haber\nhttps://a.example/1.m3u8\n#EXTINF:-1 group-title="Spor",TRT Spor\nhttps://a.example/2.m3u8\n';
+    var m2 = '#EXTM3U\n#EXTINF:-1 group-title="Haber",TRT Haber\nhttps://b.example/1.m3u8\n';
+    var m1Updated = '#EXTM3U\n#EXTINF:-1 group-title="Haber",TRT Haber\nhttps://a.example/new1.m3u8\n#EXTINF:-1 group-title="Spor",TRT Spor\nhttps://a.example/2.m3u8\n';
+    var origId, r, snap, alts, cfg, remoteGot = null;
+    Object.keys(storage).forEach(function (k) { delete storage[k]; });
+    NV.settings.set('dedupeChannels', false);
+    NV.channels.init();
+    assert.ok(exec('source.add', { name: 'ListeA', m3u: m1 }).ok);
+    origId = NV.channels.sources()[0].id;
+    assert.ok(exec('source.add', { name: 'ListeB', m3u: m2 }).ok);
+    NV.channels.setFavorite(origId + '|trt haber|haber', true);
+    // overwrite keeps original source id and favorites
+    r = exec('source.add', { name: 'listea', m3u: m1Updated, overwrite: true });
+    assert.ok(r.ok, r.error);
+    assert.strictEqual(NV.channels.sources().length, 2);
+    assert.strictEqual(NV.channels.sources()[0].id, origId);
+    assert.strictEqual(NV.channels.snapshot().byKey(origId + '|trt haber|haber').url, 'https://a.example/new1.m3u8');
+    assert.strictEqual(NV.channels.isFavorite(origId + '|trt haber|haber'), true);
+    // dedupe collapses duplicate searchKey while retaining alternatesOf
+    NV.settings.set('dedupeChannels', true);
+    NV.channels.rebuildNow();
+    snap = NV.channels.snapshot();
+    assert.strictEqual(snap.channels.length, 2);
+    alts = snap.alternatesOf(snap.channels[0]);
+    assert.strictEqual(alts.length, 1);
+    assert.strictEqual(alts[0].url, 'https://b.example/1.m3u8');
+    NV.settings.set('dedupeChannels', false);
+    NV.channels.rebuildNow();
+    // group ordering, hiding, per-channel aspect & lock export/import
+    assert.ok(exec('group.move', { group: 'Spor', delta: -1 }).ok);
+    assert.strictEqual(NV.channels.snapshot().groups[0], 'Spor');
+    assert.ok(exec('group.hide', { group: 'Spor', hidden: true }).ok);
+    assert.strictEqual(NV.channels.snapshot().groups.length, 1);
+    NV.channels.setChannelAspect(origId + '|trt haber|haber', 2);
+    assert.strictEqual(NV.channels.channelAspect(origId + '|trt haber|haber'), 2);
+    NV.channels.setChannelLocked(origId + '|trt haber|haber', true);
+    assert.strictEqual(NV.manage.state().channels[0].locked, true);
+    cfg = NV.manage.exportConfig();
+    assert.strictEqual(cfg.hiddenGroups[0], 'Spor');
+    assert.strictEqual(cfg.groupOrder[0], 'Spor');
+    assert.strictEqual(cfg.lockedChannels.length, 1);
+    // remote.play emits event
+    NV.events.on('remote', function (ev) { remoteGot = ev; });
+    assert.ok(exec('remote.play', { key: origId + '|trt haber|haber' }).ok);
+    assert.ok(remoteGot && remoteGot.type === 'play');
+    // order.set & channel.hideMany
+    var keys = NV.channels.snapshot().channels.map(function (c) { return c.key; }).reverse();
+    assert.ok(exec('order.set', { keys: keys }).ok);
+    assert.strictEqual(NV.channels.snapshot().channels[0].key, keys[0]);
+    assert.ok(exec('channel.hideMany', { keys: [keys[0]] }).ok);
+    assert.strictEqual(NV.channels.snapshot().channels.length, 1);
+    // config.import with overwriteFiles updates existing file in place
+    cfg.sources[0].m3u = m1;
+    r = exec('config.import', { config: cfg, overwriteFiles: true });
+    assert.ok(r.ok, r.error);
+    assert.strictEqual(NV.channels.sources()[0].id, origId);
+    assert.strictEqual(NV.channels.snapshot().byKey(origId + '|trt haber|haber').url, 'https://a.example/1.m3u8');
+});
+
 test('manage: the phone panel is the same file in the proxy and the Android app', function () {
     var android = path.join(root, '..', 'NovaTV', 'app', 'src', 'main', 'assets', 'link', 'manage.html');
     if (!fs.existsSync(android)) return; // only checked when both projects are side by side

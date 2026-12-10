@@ -136,7 +136,7 @@ class EpgRepository(
                     for (p in progs) if (dedup.isEmpty() || dedup.last().start != p.start) dedup.add(p)
                     programmes[id] = dedup.toTypedArray()
                 }
-                val epg = EpgData(programmes, HashMap(parser.nameIndex), System.currentTimeMillis())
+                val epg = EpgData(programmes, HashMap(parser.nameIndex), System.currentTimeMillis(), HashMap(parser.channelIcons))
                 cache.write(epg)
                 epg to errors
             }
@@ -190,47 +190,67 @@ class EpgRepository(
         return d.programmes[id]
     }
 
+    /** Notifies listeners after a read-time display preference (such as EPG hour offset) changes. */
+    fun notifyChanged() {
+        _version.value = _version.value + 1
+    }
+
+    /** Optional logo icon URL supplied by the matched XMLTV <channel> node. */
+    fun channelIcon(channel: Channel): String? {
+        val d = data
+        if (d.channelIcons.isEmpty()) return null
+        val id = resolveId(channel, d, allowIconOnly = true) ?: return null
+        return d.channelIcons[id]
+    }
+
     fun nowNext(channel: Channel, now: Long = System.currentTimeMillis()): NowNext {
         val list = programmes(channel) ?: return EMPTY_NOW_NEXT
-        // Binary search for the last programme starting at or before now.
+        val off = settings.epgOffsetMinutes * 60_000L
+        val q = now - off
+        // Binary search for the last programme starting at or before q.
         var lo = 0
         var hi = list.size - 1
         var idx = -1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            if (list[mid].start <= now) {
+            if (list[mid].start <= q) {
                 idx = mid
                 lo = mid + 1
             } else {
                 hi = mid - 1
             }
         }
-        val current = if (idx >= 0 && list[idx].stop > now) list[idx] else null
-        val next = list.getOrNull(idx + 1)
+        val current = if (idx >= 0 && list[idx].stop > q) shift(list[idx], off) else null
+        val next = list.getOrNull(idx + 1)?.let { shift(it, off) }
         return NowNext(current, next)
     }
 
     /** Programmes from now on (current one included), for the guide dialog. */
     fun upcoming(channel: Channel, now: Long = System.currentTimeMillis(), max: Int = 30): List<Programme> {
         val list = programmes(channel) ?: return emptyList()
-        return list.asSequence().filter { it.stop > now }.take(max).toList()
+        val off = settings.epgOffsetMinutes * 60_000L
+        return list.asSequence().filter { it.stop + off > now }.take(max).map { shift(it, off) }.toList()
     }
 
-    private fun resolveId(channel: Channel, d: EpgData): String? {
-        resolved[channel.key]?.let { return it.ifEmpty { null } }
+    private fun shift(p: Programme, off: Long): Programme =
+        if (off == 0L) p else Programme(p.start + off, p.stop + off, p.title, p.description, p.icon)
+
+    private fun resolveId(channel: Channel, d: EpgData, allowIconOnly: Boolean = false): String? {
+        if (!allowIconOnly) resolved[channel.key]?.let { return it.ifEmpty { null } }
+        fun has(id: String) = d.programmes.containsKey(id) || (allowIconOnly && d.channelIcons.containsKey(id))
         var id: String? = null
-        channel.tvgId?.trim()?.lowercase(Locale.ROOT)?.let { if (d.programmes.containsKey(it)) id = it }
+        channel.tvgId?.trim()?.lowercase(Locale.ROOT)?.let { if (has(it)) id = it }
         if (id == null) {
             val candidates = listOfNotNull(channel.tvgId, channel.tvgName, channel.name)
             for (c in candidates) {
                 val hit = d.nameIndex[TextNorm.epgKey(c)]
-                if (hit != null && d.programmes.containsKey(hit)) {
+                if (hit != null && has(hit)) {
                     id = hit
                     break
                 }
             }
         }
-        resolved[channel.key] = id ?: ""
+        if (!allowIconOnly) resolved[channel.key] = id ?: ""
         return id
     }
 

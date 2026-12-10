@@ -11,6 +11,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -71,6 +72,7 @@ class LivePlayer(
     private var started = false
     private var videoWarningShown = false
     private var audioWarningShown = false
+    private val window = Timeline.Window()
 
     private val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(LOADABLE_RETRIES) {
         // 4xx answers (except timeout / rate limit) will not fix themselves within seconds:
@@ -144,10 +146,39 @@ class LivePlayer(
         if (p.playWhenReady) {
             p.playWhenReady = false
         } else {
-            // Live: jump back to the live edge when resuming.
-            p.seekToDefaultPosition()
+            if (!p.isCurrentMediaItemSeekable) p.seekToDefaultPosition()
             p.playWhenReady = true
         }
+    }
+
+    /** Seeks within the retained back-buffer / HLS live window. Returns ms behind live (<= 0) or null if unseekable. */
+    fun seekBy(deltaMs: Long): Long? {
+        val p = exoPlayer ?: return null
+        if (!p.isCurrentMediaItemSeekable) return null
+        val tl = p.currentTimeline
+        if (tl.isEmpty) return null
+        tl.getWindow(p.currentMediaItemIndex, window)
+        val dur = window.durationMs
+        val maxPos = if (dur != C.TIME_UNSET && dur > 0L) dur else p.bufferedPosition.coerceAtLeast(p.currentPosition)
+        if (maxPos <= 2_000L) return null
+        val liveEdge = if (window.defaultPositionMs != C.TIME_UNSET) maxOf(window.defaultPositionMs, maxPos - 2_000L) else maxPos
+        val target = (p.currentPosition + deltaMs).coerceIn(0L, liveEdge.coerceAtLeast(0L))
+        p.seekTo(target)
+        val behind = (liveEdge - target).coerceAtLeast(0L)
+        return if (behind < 3_000L) 0L else -behind
+    }
+
+    fun jumpToLive() {
+        val p = exoPlayer ?: return
+        p.seekToDefaultPosition()
+        p.playWhenReady = true
+    }
+
+    /** Milliseconds behind live edge when timeshifted (> 6 s), otherwise 0. */
+    fun liveOffsetMs(): Long {
+        val p = exoPlayer ?: return 0L
+        val off = p.currentLiveOffset
+        return if (off != C.TIME_UNSET && off > 6_000L) off else 0L
     }
 
     val isPaused: Boolean get() = exoPlayer?.playWhenReady == false
@@ -190,7 +221,8 @@ class LivePlayer(
 
     private fun buildLoadControl(): LoadControl {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val targetBytes = if (am.isLowRamDevice) 12 * 1024 * 1024 else 24 * 1024 * 1024
+        val targetBytes = if (am.isLowRamDevice) 18 * 1024 * 1024 else 40 * 1024 * 1024
+        val backBufferMs = if (am.isLowRamDevice) 60_000 else 120_000
         val (minMs, maxMs, playMs, rebufferMs) = when (settings.bufferProfile) {
             0 -> listOf(6_000, 15_000, 700, 1_500)
             2 -> listOf(20_000, 40_000, 2_500, 5_000)
@@ -198,6 +230,7 @@ class LivePlayer(
         }
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(minMs, maxMs, playMs, rebufferMs)
+            .setBackBuffer(backBufferMs, true)
             .setTargetBufferBytes(targetBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()

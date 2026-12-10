@@ -5,8 +5,10 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import com.novatv.player.AppGraph
 import com.novatv.player.R
 import com.novatv.player.data.Channel
 import com.novatv.player.epg.EpgRepository
@@ -30,6 +32,8 @@ class ChannelAdapter(
     var movingKey: String? = null
     /** In move mode numbers reflect the position being edited. */
     var numberByPosition = false
+    /** Switches between compact list rows and poster/logo grid cards. */
+    var gridMode = false
 
     init {
         setHasStableIds(true)
@@ -70,16 +74,45 @@ class ChannelAdapter(
 
     override fun getItemCount() = items.size
 
+    override fun getItemViewType(position: Int) = if (gridMode) TYPE_GRID else TYPE_LIST
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-        val v = LayoutInflater.from(parent.context).inflate(R.layout.item_channel, parent, false)
+        val layout = if (viewType == TYPE_GRID) R.layout.item_channel_grid else R.layout.item_channel
+        val v = LayoutInflater.from(parent.context).inflate(layout, parent, false)
         return Holder(v)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val ch = items[position]
-        holder.name.text = ch.name
-        LogoLoader.load(holder.logo, ch.logo, ch.name)
-        val now = epg.nowNext(ch).now
+        val locked = AppGraph.channels.isChannelLocked(ch)
+        holder.name.text = if (locked) "🔒 ${ch.name}" else ch.name
+        val nowMs = System.currentTimeMillis()
+        val now = epg.nowNext(ch, nowMs).now
+        val logoUrl = ch.logo ?: epg.channelIcon(ch)
+        val pad = (holder.logo.resources.displayMetrics.density * (if (gridMode) 6 else 4)).toInt()
+        if (gridMode && !now?.icon.isNullOrBlank()) {
+            LogoLoader.load(holder.logo, now?.icon, ch.name, fallbackUrl = logoUrl) { isPoster, _ ->
+                if (isPoster) {
+                    holder.logo.setPadding(0, 0, 0, 0)
+                    holder.logo.scaleType = ImageView.ScaleType.CENTER_CROP
+                } else {
+                    holder.logo.setPadding(pad, pad, pad, pad)
+                    holder.logo.scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+            }
+        } else {
+            holder.logo.setPadding(pad, pad, pad, pad)
+            holder.logo.scaleType = ImageView.ScaleType.FIT_CENTER
+            LogoLoader.load(holder.logo, logoUrl, ch.name)
+        }
+        holder.progress?.let { bar ->
+            if (now != null) {
+                bar.visibility = View.VISIBLE
+                bar.progress = (now.progress(nowMs) * 1000).toInt()
+            } else {
+                bar.visibility = View.GONE
+            }
+        }
         holder.sub.text = now?.title?.takeIf { it.isNotBlank() }?.let { "▶ $it" }
             ?: ch.group.ifBlank { holder.itemView.context.getString(R.string.group_uncategorized) }
         if (ch.inMultipleSources) {
@@ -121,6 +154,7 @@ class ChannelAdapter(
         val source: TextView = view.findViewById(R.id.ch_source)
         val fav: ImageView = view.findViewById(R.id.ch_fav)
         val broken: ImageView = view.findViewById(R.id.ch_broken)
+        val progress: ProgressBar? = view.findViewById(R.id.ch_progress)
 
         init {
             view.setOnClickListener {
@@ -158,5 +192,7 @@ class ChannelAdapter(
 
     companion object {
         const val PAYLOAD_MARKS = "marks"
+        private const val TYPE_LIST = 0
+        private const val TYPE_GRID = 1
     }
 }
