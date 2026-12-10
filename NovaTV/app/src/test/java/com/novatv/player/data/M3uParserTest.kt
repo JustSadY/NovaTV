@@ -76,4 +76,16 @@ class M3uParserTest {
         val r = parse("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:6.0,\nhttp://s/seg1.ts\n")
         assertTrue(r.isHlsStream)
     }
+
+    @Test
+    fun extInfHttpHeaderAttributes() {
+        val r = parse(
+            "#EXTM3U\n" +
+                "#EXTINF:-1 http-user-agent=\"CustomUA/1.0\" http-referer=\"https://ref.example/\",Test\n" +
+                "https://stream.example/live.m3u8\n"
+        )
+        assertEquals(1, r.entries.size)
+        assertEquals("CustomUA/1.0", r.entries[0].userAgent)
+        assertEquals("https://ref.example/", r.entries[0].referrer)
+    }
 }

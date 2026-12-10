@@ -75,6 +75,13 @@ test('m3u: detects a single HLS media playlist', function () {
     assert.strictEqual(NV.m3u.parse('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nhttp://s/seg1.ts\n').isHlsStream, true);
 });
 
+test('m3u: EXTINF http-user-agent and http-referer attributes', function () {
+    var r = NV.m3u.parse('#EXTM3U\n#EXTINF:-1 http-user-agent="CustomUA/1.0" http-referer="https://ref.example/",Test\nhttps://stream.example/live.m3u8\n');
+    assert.strictEqual(r.entries.length, 1);
+    assert.strictEqual(r.entries[0].userAgent, 'CustomUA/1.0');
+    assert.strictEqual(r.entries[0].referrer, 'https://ref.example/');
+});
+
 test('builtin list: 13 official channels, local logos, public-broadcaster hosts', function () {
     var r = NV.m3u.parse(NV.BUILTIN.text), i, host;
     assert.strictEqual(r.entries.length, 13);
@@ -281,6 +288,50 @@ test('manage: another TV imports the exported lists (sync)', function () {
     r = exec('config.import', { config: exported });
     assert.ok(/^Eşitlendi: 0 kaynak alındı$/.test(r.message), r.message);
     assert.strictEqual(exec('config.import', { config: { format: 'x' } }).ok, false);
+});
+
+test('repository: local file source persists without storing raw text and enforces quota', function () {
+    var sample = '#EXTM3U\n#EXTINF:-1 group-title="Ulusal",Kanal A\nhttps://a.example/live.m3u8\n#EXTINF:-1 group-title="Haber",Kanal B\nhttps://b.example/live.m3u8\n';
+    var errOut = null, countOut = 0, src, rawSources, origSetItem, refreshed = false, updated;
+    Object.keys(storage).forEach(function (k) { delete storage[k]; });
+    NV.channels.init();
+    NV.channels.importSource({ name: 'Test M3U', url: '', file: true, fileName: 'test.m3u', m3uText: sample }, function (e, n) { errOut = e; countOut = n; });
+    assert.ifError(errOut);
+    assert.strictEqual(countOut, 2);
+    src = NV.channels.sources()[0];
+    assert.strictEqual(src.file, true);
+    assert.strictEqual(src.fileName, 'test.m3u');
+    assert.strictEqual(src.m3uText, undefined);
+    rawSources = storage['nv.sources'];
+    assert.strictEqual(rawSources.indexOf('https://a.example'), -1);
+
+    // survives restart
+    NV.channels.init();
+    assert.strictEqual(NV.channels.snapshot().channels.length, 2);
+
+    // refreshSource reports clear message for saved local file
+    NV.channels.refreshSource(src.id, function (e) { refreshed = !!e; });
+    assert.strictEqual(refreshed, true);
+
+    // manage source.update renames without requiring a URL
+    updated = exec('source.update', { id: src.id, name: 'Yeni Ad' });
+    assert.ok(updated.ok, updated.error);
+    assert.strictEqual(NV.channels.source(src.id).name, 'Yeni Ad');
+
+    // quota overflow rejects replacement while preserving existing channels
+    origSetItem = sandbox.localStorage.setItem;
+    sandbox.localStorage.setItem = function (k, v) { if (k === 'nv.ch.' + src.id) throw new Error('QuotaExceededError'); origSetItem(k, v); };
+    NV.channels.importSource({ id: src.id, name: 'Yeni Ad', url: '', file: true, fileName: 'big.m3u', m3uText: sample }, function (e) { errOut = e; });
+    sandbox.localStorage.setItem = origSetItem;
+    assert.ok(errOut && errOut.status === -9);
+    NV.channels.init();
+    assert.strictEqual(NV.channels.snapshot().channels.length, 2);
+
+    // direct manage source.add with inline m3u stores as file source
+    updated = exec('source.add', { name: 'Inline Liste', m3u: sample });
+    assert.ok(updated.ok, updated.error);
+    assert.strictEqual(NV.channels.sources().length, 2);
+    assert.strictEqual(NV.channels.sources()[1].file, true);
 });
 
 test('manage: the phone panel is the same file in the proxy and the Android app', function () {

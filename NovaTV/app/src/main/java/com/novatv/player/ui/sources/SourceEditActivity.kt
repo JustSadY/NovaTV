@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.View
 import android.widget.EditText
 import android.widget.ProgressBar
@@ -15,6 +16,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.novatv.player.AppGraph
 import com.novatv.player.R
@@ -140,8 +142,14 @@ class SourceEditActivity : ComponentActivity() {
                 }
             }
             Intent.ACTION_SEND -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                Regex("https?://\\S+").find(text)?.let { urlInput.setText(it.value) }
+                val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (stream != null && (stream.scheme == "content" || stream.scheme == "file")) {
+                    setType(PlaylistSource.TYPE_FILE)
+                    setFile(stream.toString())
+                } else {
+                    val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                    Regex("https?://\\S+").find(text)?.let { urlInput.setText(it.value) }
+                }
             }
         }
     }
@@ -158,7 +166,7 @@ class SourceEditActivity : ComponentActivity() {
         fileLocation = location
         updateFileLabel()
         if (nameInput.text.isBlank()) {
-            nameInput.setText(Uri.decode(location).substringAfterLast('/').substringBeforeLast('.'))
+            nameInput.setText(displayName(location).substringBeforeLast('.').ifBlank { displayName(location) })
         }
         saveButton.requestFocus()
     }
@@ -168,8 +176,22 @@ class SourceEditActivity : ComponentActivity() {
         filePathView.text = when {
             loc == null -> getString(R.string.source_file_none)
             loc.startsWith(PlaylistSource.ASSET_PREFIX) -> getString(R.string.source_builtin_desc)
+            loc.startsWith("content://") -> displayName(loc)
             else -> Uri.decode(loc)
         }
+    }
+
+    private fun displayName(location: String): String {
+        if (location.startsWith("content://")) {
+            val queried = runCatching {
+                contentResolver.query(Uri.parse(location), arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    val col = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0 && c.moveToFirst()) c.getString(col)?.takeIf { it.isNotBlank() } else null
+                }
+            }.getOrNull()
+            if (queried != null) return queried
+        }
+        return Uri.decode(location).substringAfterLast('/')
     }
 
     // ---------------------------------------------------------------- file picking

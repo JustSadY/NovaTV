@@ -165,7 +165,7 @@
 
     function toChannels(source, parsed) {
         var entries = parsed.entries, out = [], counts = {}, i, e, baseKey, n;
-        if (parsed.isHlsStream && !source.builtin) {
+        if (parsed.isHlsStream && !source.builtin && !source.file) {
             // The "playlist" is itself a single HLS stream: expose it as one channel.
             entries = [{ name: source.name, url: source.url, logo: null, group: '', tvgId: null, tvgName: null }];
         }
@@ -195,8 +195,10 @@
             e = parsed.entries[i];
             rows.push([e.name, e.url, e.logo || '', e.group || '', e.tvgId || '', e.tvgName || '']);
         }
-        // Large lists may not fit into localStorage (~5 MB); they are then re-downloaded on start.
-        if (!S.set('ch.' + source.id, { hls: !!parsed.isHlsStream, e: rows })) S.remove('ch.' + source.id);
+        // Large lists may not fit into localStorage (~5 MB); URL sources are then re-downloaded on start.
+        var ok = S.set('ch.' + source.id, { hls: !!parsed.isHlsStream, e: rows });
+        if (!ok && !source.file) S.remove('ch.' + source.id);
+        return ok;
     }
 
     function loadCache(source) {
@@ -217,6 +219,15 @@
         }
         if (source.custom) {
             cb(null, customParsed());
+            return;
+        }
+        if (source.file) {
+            if (typeof source.m3uText !== 'string') {
+                cb({ status: -8, message: 'Yerel dosya yenilenemez; güncellemek için düzenleyip dosyayı yeniden seçin.' });
+                return;
+            }
+            try { cb(null, NV.m3u.parse(source.m3uText)); }
+            catch (e) { cb({ status: -5, message: 'Liste okunamadı.' }); }
             return;
         }
         viaProxy = NV.http.useProxyFor(source) || (source.fetchViaProxy && NV.http.hasProxy());
@@ -316,8 +327,10 @@
 
     function applyParsed(source, parsed) {
         var channels = toChannels(source, parsed);
+        if (source.file && !saveCache(source, parsed)) return -1;
+        if (!source.builtin && !source.file) saveCache(source, parsed);
+        delete source.m3uText;
         base[source.id] = channels;
-        if (!source.builtin) saveCache(source, parsed);
         source.lastUpdated = NV.now();
         source.channelCount = channels.length;
         source.lastError = '';
@@ -385,11 +398,15 @@
                 var n;
                 setRefreshing(source.id, false);
                 if (err) { cb(err); return; }
-                if (!parsed.entries.length && !parsed.isHlsStream) {
+                if (!parsed.entries.length && (!parsed.isHlsStream || source.builtin || source.file)) {
                     cb({ status: -6, message: 'Listede oynatılabilir kanal bulunamadı.' });
                     return;
                 }
                 n = applyParsed(source, parsed);
+                if (n < 0) {
+                    cb({ status: -9, message: 'Liste TV hafızasına sığmadı (~5 MB sınırı). Büyük dosyalar için URL veya yerel ağ proxy\'si kullanın.' });
+                    return;
+                }
                 persistSources();
                 rebuild();
                 cb(null, n);
@@ -399,6 +416,7 @@
         /** Saves a source without loading it ("save anyway"). */
         saveSourceOnly: function (draft, error) {
             var source = NV.copy(draft);
+            delete source.m3uText;
             if (!source.id) source.id = newId();
             if (source.enabled === undefined) source.enabled = true;
             source.lastError = error || '';
@@ -422,6 +440,10 @@
                     return;
                 }
                 n = applyParsed(source, parsed);
+                if (n < 0) {
+                    cb({ status: -9, message: 'Liste TV hafızasına sığmadı (~5 MB sınırı).' });
+                    return;
+                }
                 persistSources();
                 rebuild();
                 cb(null, n);
@@ -433,7 +455,7 @@
             var list = [], hours = NV.settings.get('autoRefreshHours'), now = NV.now(), i, s, results = [], self = this;
             for (i = 0; i < sources.length; i++) {
                 s = sources[i];
-                if (!s.enabled || s.builtin || s.custom) continue;
+                if (!s.enabled || s.builtin || s.custom || s.file) continue;
                 if (onlyStale && base[s.id] && !(hours > 0 && now - (s.lastUpdated || 0) > hours * 3600000)) continue;
                 list.push(s);
             }

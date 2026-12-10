@@ -130,8 +130,8 @@ object M3uParser {
                         group = (attrs["group-title"]?.takeIf { it.isNotBlank() } ?: extGroup ?: "").trim(),
                         tvgId = attrs["tvg-id"]?.takeIf { it.isNotBlank() },
                         tvgName = tvgName,
-                        userAgent = pipeUa ?: vlcUserAgent ?: attrs["user-agent"]?.takeIf { it.isNotBlank() },
-                        referrer = pipeRef ?: vlcReferrer ?: attrs["http-referrer"]?.takeIf { it.isNotBlank() },
+                        userAgent = pipeUa ?: vlcUserAgent ?: (attrs["user-agent"] ?: attrs["http-user-agent"])?.takeIf { it.isNotBlank() },
+                        referrer = pipeRef ?: vlcReferrer ?: (attrs["http-referrer"] ?: attrs["http-referer"])?.takeIf { it.isNotBlank() },
                     )
                 )
             } else {

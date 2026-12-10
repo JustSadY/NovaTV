@@ -104,7 +104,15 @@
             try {
                 switch (op) {
                 case 'source.add':
-                    if (a.m3u) { cb(fail('Dosyalar LG TV\'ye proxy üzerinden gönderilir; paneli proxy adresinden açın.')); return; }
+                    if (a.m3u) {
+                        r = String(a.m3u);
+                        if (r.indexOf('#EXT') < 0 && r.indexOf('://') < 0) { cb(fail('Dosya bir M3U listesine benzemiyor.')); return; }
+                        n = (trim(a.name) || 'M3U Listesi').substring(0, 120);
+                        NV.channels.importSource({ name: n, url: '', file: true, fileName: (trim(a.fileName) || (n + '.m3u')).substring(0, 160), m3uText: r, epgUrl: isHttp(a.epgUrl) ? trim(a.epgUrl) : '', enabled: true }, function (err, count) {
+                            cb(err ? fail(err.message) : ok('Kaynak eklendi: ' + n + ' (' + count + ' kanal)', { count: count }));
+                        });
+                        return;
+                    }
                     if (!isHttp(a.url)) { cb(fail('Geçerli bir http(s) adresi gönderin.')); return; }
                     if (NV.channels.sources().some(function (x) { return x.url === trim(a.url); })) { cb(fail('Bu liste zaten ekli.')); return; }
                     n = trim(a.name) || trim(a.url).replace(/^https?:\/\//i, '').split('/')[0];
@@ -122,7 +130,7 @@
                         if (trim(a.epgUrl) && !isHttp(a.epgUrl)) { cb(fail('EPG adresi http(s) ile başlamalı.')); return; }
                         r.epgUrl = trim(a.epgUrl);
                     }
-                    if (a.url !== undefined && trim(a.url) !== s.url) {
+                    if (!s.file && a.url !== undefined && trim(a.url) !== s.url) {
                         if (!isHttp(a.url)) { cb(fail('Geçerli bir http(s) adresi girin.')); return; }
                         r.url = trim(a.url);
                         r.fetchViaProxy = false;

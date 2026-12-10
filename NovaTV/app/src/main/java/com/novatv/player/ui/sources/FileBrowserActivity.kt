@@ -94,7 +94,7 @@ class FileBrowserActivity : ComponentActivity() {
         out.add(Entry(dir.parentFile ?: dir, getString(R.string.files_up), true, R.drawable.ic_chevron_left))
         val files = dir.listFiles() ?: return out
         val dirs = files.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase(Locale.ROOT) }
-        val playlists = files.filter { it.isFile && it.extension.lowercase(Locale.ROOT) in EXTENSIONS }
+        val playlists = files.filter { it.isFile && isPlaylistFile(it.name) }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
         dirs.forEach { out.add(Entry(it, it.name, true, R.drawable.ic_folder)) }
         playlists.forEach { out.add(Entry(it, it.name, false, R.drawable.ic_file, formatSize(it.length()))) }
@@ -166,5 +166,12 @@ class FileBrowserActivity : ComponentActivity() {
     companion object {
         const val EXTRA_PATH = "path"
         private val EXTENSIONS = setOf("m3u", "m3u8", "txt")
+
+        private fun isPlaylistFile(name: String): Boolean {
+            val lower = name.lowercase(Locale.ROOT)
+            return lower.substringAfterLast('.', "") in EXTENSIONS ||
+                lower.endsWith(".m3u.gz") ||
+                lower.endsWith(".m3u8.gz")
+        }
     }
 }

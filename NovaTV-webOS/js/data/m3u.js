@@ -131,8 +131,8 @@
                     group: (!blank(attrs['group-title']) ? attrs['group-title'] : (extGroup || '')).replace(/^\s+|\s+$/g, ''),
                     tvgId: blank(attrs['tvg-id']) ? null : attrs['tvg-id'],
                     tvgName: tvgName,
-                    userAgent: pipeUa || vlcUa || (blank(attrs['user-agent']) ? null : attrs['user-agent']),
-                    referrer: pipeRef || vlcRef || (blank(attrs['http-referrer']) ? null : attrs['http-referrer'])
+                    userAgent: pipeUa || vlcUa || (blank(attrs['user-agent']) ? (blank(attrs['http-user-agent']) ? null : attrs['http-user-agent']) : attrs['user-agent']),
+                    referrer: pipeRef || vlcRef || (blank(attrs['http-referrer']) ? (blank(attrs['http-referer']) ? null : attrs['http-referer']) : attrs['http-referrer'])
                 });
             } else {
                 skipped++;

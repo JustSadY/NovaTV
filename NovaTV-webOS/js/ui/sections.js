@@ -548,7 +548,7 @@
         var refreshBtn = btnRow.appendChild(NV.ui.button('Tümünü yenile', 'refresh'));
         var spinner = btnRow.appendChild(NV.el('div', 'spinner small hidden'));
         var listHost = el.appendChild(NV.el('div', 'list-host'));
-        var empty = el.appendChild(NV.el('div', 'empty hidden', 'Henüz kaynak yok. “Kaynak ekle” ile M3U bağlantınızı girin.'));
+        var empty = el.appendChild(NV.el('div', 'empty hidden', 'Henüz kaynak yok. “Kaynak ekle” ile M3U adresi veya dosyası ekleyin.'));
         el.appendChild(NV.el('div', 'hint', 'NovaTV yalnızca kamu yayıncılarının (TRT, TBMM TV) resmi ve ücretsiz yayınlarını örnek olarak içerir; ücretli veya izinsiz yayın içermez.'));
         var buttons = NV.ui.focusGroup([addBtn, phoneBtn, refreshBtn]), area = 'buttons', active = false;
         listHost.style.height = (5 * 92) + 'px';
@@ -571,14 +571,14 @@
             },
             render: function (row, s) {
                 var st;
-                row._icon.src = 'assets/icons/' + (s.builtin ? 'live' : 'link') + '.svg';
+                row._icon.src = 'assets/icons/' + (s.builtin ? 'live' : (s.custom ? 'star' : (s.file ? 'file' : 'link'))) + '.svg';
                 row._name.textContent = s.name;
-                row._loc.textContent = s.builtin ? NV.BUILTIN.description : mask(s.url);
+                row._loc.textContent = s.builtin ? NV.BUILTIN.description : (s.custom ? 'Telefondaki yönetim panelinden tek tek eklenen kanallar' : (s.file ? (s.fileName || 'Yerel M3U dosyası') : mask(s.url)));
                 st = (s.channelCount || 0) + ' kanal • Güncelleme: ' + (s.lastUpdated ? NV.dateTime(s.lastUpdated) : 'Hiç');
                 if (s.lastError) st += '\nHata: ' + s.lastError;
                 row._status.textContent = st;
                 if (s.lastError) row._status.classList.add('error'); else row._status.classList.remove('error');
-                row._badge.textContent = NV.channels.isRefreshing(s.id) ? 'Yükleniyor…' : (!s.enabled ? 'Devre dışı' : (s.builtin ? 'Dahili' : (s.useProxy ? 'URL • Proxy' : 'M3U URL')));
+                row._badge.textContent = NV.channels.isRefreshing(s.id) ? 'Yükleniyor…' : (!s.enabled ? 'Devre dışı' : (s.builtin ? 'Dahili' : (s.custom ? 'Elle' : (s.file ? 'M3U dosyası' : (s.useProxy ? 'URL • Proxy' : 'M3U URL')))));
                 row.style.opacity = s.enabled ? '1' : '0.6';
             }
         });
@@ -599,8 +599,8 @@
 
         function options(s) {
             var labels = [], actions = [];
-            if (!s.builtin) { labels.push('Düzenle'); actions.push(function () { host.openSourceEditor(s); }); }
-            if (!s.builtin) {
+            if (!s.builtin && !s.custom) { labels.push('Düzenle'); actions.push(function () { host.openSourceEditor(s); }); }
+            if (!s.builtin && !s.custom && !s.file) {
                 labels.push('Şimdi yenile');
                 actions.push(function () {
                     NV.ui.osd(s.name + ' yenileniyor…');
