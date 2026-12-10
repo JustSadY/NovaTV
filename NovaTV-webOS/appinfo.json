@@ -1,6 +1,6 @@
 {
     "id": "com.novatv.webos",
-    "version": "1.1.0",
+    "version": "1.1.2",
     "vendor": "NovaTV",
     "type": "web",
     "main": "index.html",
